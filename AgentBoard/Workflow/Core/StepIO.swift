@@ -1,0 +1,169 @@
+import Foundation
+
+/// Reads the verdict JSON an agent ends its final message with.
+enum VerdictParser {
+    struct Result: Equatable {
+        var verdict: String
+        var summary: String
+        var findings: [Finding]
+        var artifacts: [String]
+        var items: [ProposedItem]
+    }
+
+    /// The last JSON object in the message that has a `verdict`, fenced or not, with prose around it.
+    static func parse(_ message: String, allowed: [String]? = nil) -> Result? {
+        for candidate in candidates(in: message) {
+            guard let data = candidate.data(using: .utf8),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let raw = object["verdict"] as? String else { continue }
+            let verdict = raw.trimmingCharacters(in: .whitespaces).lowercased()
+            if let allowed, !allowed.contains(verdict) { continue }
+            return Result(verdict: verdict,
+                          summary: (object["summary"] as? String) ?? "",
+                          findings: (object["findings"] as? [[String: Any]] ?? []).map(finding),
+                          artifacts: (object["artifacts"] as? [Any] ?? []).compactMap { $0 as? String },
+                          items: (object["items"] as? [[String: Any]] ?? []).compactMap(item))
+        }
+        return nil
+    }
+
+    /// Fenced ```json blocks from last to first, then every `{` from the end up to the last `}`.
+    private static func candidates(in message: String) -> [String] {
+        var found: [String] = []
+        let fences = message.components(separatedBy: "```")
+        if fences.count >= 3 {
+            for index in stride(from: fences.count - 2, through: 1, by: -2) {
+                var block = fences[index]
+                if block.hasPrefix("json") { block = String(block.dropFirst(4)) }
+                found.append(block.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+        }
+        guard let end = message.lastIndex(of: "}") else { return found }
+        var index = end
+        var attempts = 0
+        while attempts < 400 {
+            guard let open = message[..<index].lastIndex(of: "{") else { break }
+            found.append(String(message[open...end]))
+            index = open
+            attempts += 1
+        }
+        return found
+    }
+
+    private static func finding(_ object: [String: Any]) -> Finding {
+        func text(_ key: String) -> String? {
+            if let value = object[key] as? String { return value }
+            return (object[key] as? NSNumber)?.stringValue
+        }
+        func number(_ key: String) -> Int? {
+            (object[key] as? NSNumber)?.intValue ?? (object[key] as? String).flatMap { Int($0) }
+        }
+        return Finding(severity: text("severity"), file: text("file"), line: number("line"), rule: text("rule"),
+                       evidence: text("evidence") ?? text("issue") ?? text("message"),
+                       suggestion: text("suggestion") ?? text("fix"), confidence: number("confidence"))
+    }
+
+    private static func item(_ object: [String: Any]) -> ProposedItem? {
+        guard let title = object["title"] as? String, !title.isEmpty else { return nil }
+        let kind = (object["kind"] as? String).flatMap { ItemKind(rawValue: $0.lowercased()) } ?? .feature
+        let priority = (object["priority"] as? String).flatMap { ItemPriority(rawValue: $0.lowercased()) } ?? .medium
+        let components = (object["components"] as? [Any] ?? []).compactMap { $0 as? String }
+        return ProposedItem(kind: kind, title: title, body: object["body"] as? String ?? "", priority: priority, components: components)
+    }
+}
+
+/// Writes the task an agent step reads, and the short messages typed into its console.
+enum StepPrompt {
+    struct Context {
+        var project: ProjectConfig
+        var item: WorkItem
+        var workflow: WorkflowDefinition
+        var node: WorkflowNode
+        var role: AgentRole?
+        var run: RunState
+        var stepTitle: String
+        var workdir: String
+        /// Earlier steps, as "title (verdict): summary".
+        var earlier: [String]
+    }
+
+    static func task(_ context: Context) -> String {
+        let state = context.run.node(context.node.id)
+        let verdicts = context.node.verdicts(role: context.role)
+        var lines: [String] = []
+        lines.append("# \(context.stepTitle)\(state.round > 1 ? " · round \(state.round)" : "")")
+        lines.append("")
+        lines.append("AgentBoard workflow \"\(context.workflow.name)\", run \(context.run.id).")
+        lines.append("")
+        lines.append("## \(context.item.kind.title): \(context.item.title)")
+        lines.append("")
+        lines.append(context.item.body.isEmpty ? "(No description.)" : context.item.body)
+        lines.append("")
+        lines.append("## Where you work")
+        lines.append("")
+        lines.append("- Folder: `\(context.workdir)`")
+        lines.append("- Branch: `\(context.run.branch)`, made from `\(context.project.main)`. Stay on it, and commit your changes there.")
+        lines.append("- What this run changed so far: `git diff \(context.project.main)...HEAD` (plus anything not yet committed).")
+        lines.append("- Spec for this item, when there is one: `docs/specs/\(context.item.slug).md`")
+        let components = context.project.components
+        if !components.isEmpty {
+            lines.append("- Components: " + components.map { component in
+                var text = "\(component.id) (\(component.kind), `\(component.path)`"
+                if !component.stack.isEmpty { text += ", \(component.stack)" }
+                if !component.checks.isEmpty { text += "; checks: " + component.checks.map { "`\($0.value)`" }.joined(separator: ", ") }
+                return text + ")"
+            }.joined(separator: "; "))
+        }
+        if !context.earlier.isEmpty {
+            lines.append("")
+            lines.append("## Earlier steps")
+            lines.append("")
+            lines += context.earlier.map { "- \($0)" }
+        }
+        if let feedback = state.feedback, !feedback.isEmpty {
+            lines.append("")
+            lines.append("## Feedback to address")
+            lines.append("")
+            lines.append(feedback)
+        }
+        lines.append("")
+        lines.append("## Your task")
+        lines.append("")
+        lines.append(context.node.prompt.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            ?? "Do your part for this item, as your instructions describe.")
+        lines.append("")
+        lines.append("## When you finish")
+        lines.append("")
+        lines.append("Finish this step in this turn. Don't leave work running in the background or wait for other agents: they start after you.")
+        lines.append("End your reply with this JSON, after any explanation:")
+        lines.append("")
+        lines.append("```json")
+        var example = "{\"verdict\": \"\(verdicts.joined(separator: "|"))\", \"summary\": \"one or two sentences\", "
+        example += "\"findings\": [{\"severity\": \"high|medium|low\", \"file\": \"path\", \"line\": 1, \"evidence\": \"what is wrong\", \"suggestion\": \"what to change\"}], "
+        example += "\"artifacts\": [\"files you wrote\"]"
+        if context.role?.name == "planner" { example += ", \"items\": []" }
+        lines.append(example + "}")
+        lines.append("```")
+        lines.append("")
+        lines.append("Use exactly one verdict: \(verdicts.map { "`\($0)`" }.joined(separator: ", ")). Leave findings empty when there are none.")
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    static func message(taskFile: String) -> String {
+        "Read your task in \(taskFile) and do it."
+    }
+
+    static func nudge(taskFile: String, verdicts: [String]) -> String {
+        "You ended without the verdict JSON. Finish the task in \(taskFile) now, and end your reply with the JSON block it describes (verdict: \(verdicts.joined(separator: " or ")))."
+    }
+
+    static func resume(taskFile: String) -> String {
+        "AgentBoard restarted while you were working. Re-read your task in \(taskFile), finish it, and end your reply with the JSON block it describes."
+    }
+
+    /// Who the agent is in this run; added to the role's own system prompt.
+    static func identity(stepTitle: String, item: WorkItem, workflow: WorkflowDefinition) -> String {
+        "You are the \(stepTitle) step of an AgentBoard workflow (\(workflow.name)) for the \(item.kind.rawValue) \"\(item.title)\". "
+            + "Other agents work on the same branch before and after you. Each task message names a file with your full task; read it first."
+    }
+}

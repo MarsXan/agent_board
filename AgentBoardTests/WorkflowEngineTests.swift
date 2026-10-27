@@ -1,0 +1,227 @@
+import XCTest
+
+final class WorkflowEngineTests: XCTestCase {
+    private func workflow(_ id: String) throws -> WorkflowDefinition {
+        try XCTUnwrap(BuiltInWorkflows.all.first { $0.id == id })
+    }
+
+    /// Plays a workflow: agent and check steps answer from `verdicts` (by node, one per round, repeating
+    /// the last), and each wait takes the next of `answers`. Returns the run and a trace of what happened.
+    private func play(_ workflow: WorkflowDefinition, verdicts: [String: [String]] = [:],
+                      answers: [(HumanAnswer, String?)] = []) -> (run: RunState, trace: [String]) {
+        let machine = WorkflowMachine(workflow: workflow, roles: BuiltInRoles.all)
+        var run = RunState(id: "r1", itemID: "i1", workflowID: workflow.id, branch: "ab/test")
+        var pending = machine.start(&run)
+        var trace: [String] = []
+        var answers = answers
+        var steps = 0
+        func step(_ node: String, _ round: Int) {
+            let script = verdicts[node] ?? []
+            let verdict = script.isEmpty ? defaultVerdict(node, workflow) : script[min(round - 1, script.count - 1)]
+            trace.append("\(node)#\(round):\(verdict)")
+            let findings = verdict == "changes" ? [Finding(severity: "high", file: "a.swift", line: 1, evidence: "bug")] : []
+            pending += machine.finish(StepRecord(node: node, round: round, verdict: verdict, summary: "\(node) said \(verdict)",
+                                                 findings: findings), in: &run)
+        }
+        while !pending.isEmpty, steps < 200 {
+            steps += 1
+            let effect = pending.removeFirst()
+            switch effect {
+            case .startAgent(let node, let round):
+                step(node, round)
+            case .runCheck(let node):
+                step(node, run.node(node).round)
+            case .runGit(let node, let action):
+                trace.append("\(node):\(action.rawValue)")
+                pending += machine.finish(StepRecord(node: node, round: 1, verdict: "pass"), in: &run)
+            case .startChildren(let node):
+                trace.append("\(node):children")
+                pending += machine.finish(StepRecord(node: node, round: 1, verdict: "pass"), in: &run)
+            case .waitForPerson(let node):
+                trace.append("wait:\(node)")
+                guard !answers.isEmpty else { return (run, trace) }
+                let (answer, note) = answers.removeFirst()
+                trace.append("answer:\(answer.rawValue)")
+                pending += machine.answer(answer, note: note, in: &run)
+            case .finished(let status):
+                trace.append("finished:\(status.rawValue)")
+            }
+        }
+        return (run, trace)
+    }
+
+    private func defaultVerdict(_ node: String, _ workflow: WorkflowDefinition) -> String {
+        let verdicts = workflow.node(node)?.verdicts(role: BuiltInRoles.role(workflow.node(node)?.role ?? "")) ?? ["pass"]
+        return verdicts.first { EdgeCondition.successVerdicts.contains($0) } ?? "pass"
+    }
+
+    func testFeatureHappyPath() throws {
+        let (run, trace) = play(try workflow("feature"))
+        XCTAssertEqual(run.status, .done)
+        XCTAssertEqual(trace.filter { $0.contains("#") }, ["spec#1:pass", "build#1:pass", "security#1:pass", "ux#1:pass",
+                                                           "ui#1:pass", "code#1:pass", "approver#1:approve"])
+        XCTAssertEqual(Array(trace.suffix(2)), ["merge:merge", "finished:done"])
+    }
+
+    func testChangesTwiceThenNeedsYouThenApprove() throws {
+        let (run, trace) = play(try workflow("feature"), verdicts: ["code": ["changes"]], answers: [(.approved, nil)])
+        XCTAssertEqual(run.node("build").round, 3, "the builder resumes at most twice")
+        XCTAssertEqual(trace.filter { $0.hasPrefix("code#") }, ["code#1:changes", "code#2:changes", "code#3:changes"])
+        XCTAssertTrue(trace.contains("wait:needs-human"))
+        XCTAssertFalse(trace.contains { $0.hasPrefix("approver") }, "the approver never ran")
+        XCTAssertEqual(Array(trace.suffix(2)), ["merge:merge", "finished:done"])
+        let feedback = run.records.first { $0.node == "needs-human" }
+        XCTAssertEqual(feedback?.verdict, "approved")
+    }
+
+    func testFeedbackReachesTheBuilder() throws {
+        let machine = WorkflowMachine(workflow: try workflow("feature"), roles: BuiltInRoles.all)
+        var run = RunState(id: "r1", itemID: "i1", workflowID: "feature", branch: "b")
+        _ = machine.start(&run)
+        _ = machine.finish(StepRecord(node: "spec", round: 1, verdict: "pass"), in: &run)
+        _ = machine.finish(StepRecord(node: "build", round: 1, verdict: "pass"), in: &run)
+        for node in ["security", "ux", "ui"] { _ = machine.finish(StepRecord(node: node, round: 1, verdict: "pass"), in: &run) }
+        XCTAssertEqual(run.node("build").status, .done, "the join waits for the fourth review")
+        let effects = machine.finish(StepRecord(node: "code", round: 1, verdict: "changes", summary: "Two problems",
+                                                findings: [Finding(severity: "high", file: "Login.swift", line: 42, evidence: "force unwrap", suggestion: "guard let")]),
+                                     in: &run)
+        XCTAssertEqual(effects, [.startAgent(node: "build", round: 2)])
+        let feedback = try XCTUnwrap(run.node("build").feedback)
+        XCTAssertTrue(feedback.contains("Two problems"))
+        XCTAssertTrue(feedback.contains("Login.swift:42"))
+        XCTAssertFalse(feedback.contains("Security"), "passing reviewers add nothing")
+    }
+
+    func testEscalationSentBackWithANote() throws {
+        let (run, trace) = play(try workflow("feature"), verdicts: ["approver": ["escalate", "approve"]],
+                                answers: [(.sentBack, "Use the existing session store")])
+        XCTAssertEqual(run.status, .done)
+        XCTAssertEqual(run.node("build").round, 2)
+        XCTAssertTrue(trace.contains("approver#2:approve"))
+        XCTAssertTrue(run.ledger.contains { $0.text.contains("Use the existing session store") })
+    }
+
+    func testStepWithNoPathStopsAndRetries() throws {
+        let (run, trace) = play(try workflow("feature"), verdicts: ["build": ["escalate", "pass"]], answers: [(.sentBack, "try again")])
+        XCTAssertTrue(trace.contains("wait:build"))
+        XCTAssertEqual(run.node("build").round, 2)
+        XCTAssertEqual(run.node("build").feedback, "try again")
+        XCTAssertEqual(run.status, .done)
+    }
+
+    func testRejectStops() throws {
+        let (run, trace) = play(try workflow("feature"), verdicts: ["approver": ["escalate"]], answers: [(.rejected, nil)])
+        XCTAssertEqual(run.status, .cancelled)
+        XCTAssertEqual(trace.last, "finished:cancelled")
+    }
+
+    func testBugFlow() throws {
+        let (run, trace) = play(try workflow("bug"), verdicts: ["triage": ["needs-info", "confirmed"], "checks": ["fail", "pass"]],
+                                answers: [(.approved, "It is a bug")])
+        XCTAssertEqual(run.status, .done)
+        XCTAssertTrue(trace.contains("wait:triage-gate"))
+        XCTAssertEqual(run.node("fix").round, 2, "a failing check sends the fix back once")
+        XCTAssertTrue(trace.contains("approver#1:approve"))
+    }
+
+    func testIdeaFlowReachesTheFactory() throws {
+        let (run, trace) = play(try workflow("idea"), answers: [(.approved, nil), (.approved, nil), (.approved, nil)])
+        XCTAssertEqual(run.status, .done)
+        XCTAssertEqual(trace.filter { $0.hasPrefix("wait:") }, ["wait:prd-gate", "wait:arch-gate", "wait:skeleton-gate"])
+        XCTAssertTrue(trace.contains("factory:children"))
+    }
+
+    // MARK: Verdicts
+
+    func testVerdictParsing() {
+        let fenced = """
+        Done. I added the tests.
+
+        ```json
+        {"verdict": "pass", "summary": "Added login", "artifacts": ["Login.swift"]}
+        ```
+        """
+        XCTAssertEqual(VerdictParser.parse(fenced)?.verdict, "pass")
+        XCTAssertEqual(VerdictParser.parse(fenced)?.artifacts, ["Login.swift"])
+
+        let bare = #"Two issues. {"verdict": "changes", "summary": "use {x} not {y}", "findings": [{"severity": "high", "file": "a.ts", "line": "7", "issue": "no auth"}]}"#
+        let parsed = VerdictParser.parse(bare)
+        XCTAssertEqual(parsed?.verdict, "changes")
+        XCTAssertEqual(parsed?.findings.first?.line, 7)
+        XCTAssertEqual(parsed?.findings.first?.evidence, "no auth")
+
+        XCTAssertNil(VerdictParser.parse(#"{"verdict": "pass|changes|escalate"}"#, allowed: ["pass", "changes", "escalate"]))
+        XCTAssertNil(VerdictParser.parse("I couldn't finish."))
+        XCTAssertEqual(VerdictParser.parse(#"{"verdict": " Approve "}"#, allowed: ["approve", "escalate"])?.verdict, "approve")
+
+        let planner = #"{"verdict": "pass", "summary": "8 items", "items": [{"kind": "feature", "title": "Ranked queue", "priority": "high", "components": ["backend"], "body": "x"}, {"title": ""}]}"#
+        XCTAssertEqual(VerdictParser.parse(planner)?.items, [ProposedItem(kind: .feature, title: "Ranked queue", body: "x", priority: .high, components: ["backend"])])
+    }
+
+    func testTaskPrompt() throws {
+        let feature = try workflow("feature")
+        var run = RunState(id: "r1", itemID: "i1", workflowID: "feature", branch: "ab/feature/login")
+        run.nodes["build"] = NodeRunState(status: .running, round: 2, feedback: "Code reviewer (changes): fix it")
+        let context = StepPrompt.Context(project: ProjectConfig(name: "Hokm"), item: WorkItem(id: "i1", kind: .feature, title: "Login"),
+                                         workflow: feature, node: try XCTUnwrap(feature.node("build")), role: BuiltInRoles.role("builder"),
+                                         run: run, stepTitle: "Builder", workdir: "/tmp/w", earlier: ["Spec writer (pass): wrote the spec"])
+        let task = StepPrompt.task(context)
+        for fragment in ["round 2", "`/tmp/w`", "ab/feature/login", "fix it", "wrote the spec", "`pass`, `escalate`", "docs/specs/login.md"] {
+            XCTAssertTrue(task.contains(fragment), "missing \(fragment) in:\n\(task)")
+        }
+    }
+
+    // MARK: Git and checks
+
+    func testWorktreeCommitAndMerge() throws {
+        setenv("GIT_AUTHOR_NAME", "Test", 1); setenv("GIT_AUTHOR_EMAIL", "test@example.com", 1)
+        setenv("GIT_COMMITTER_NAME", "Test", 1); setenv("GIT_COMMITTER_EMAIL", "test@example.com", 1)
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("ab-git-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: base) }
+        let repo = base + "/repo"
+        try RunGit.initialize(repo, main: "main")
+        XCTAssertEqual(RunGit.currentBranch(repo), "main")
+
+        let worktree = try RunGit.worktree(repo: repo, branch: "ab/feature/x", base: "main", at: base + "/wt")
+        XCTAssertEqual(try RunGit.worktree(repo: repo, branch: "ab/feature/x", base: "main", at: base + "/wt"), worktree, "reused")
+        try "hello".write(toFile: worktree + "/feature.txt", atomically: true, encoding: .utf8)
+        XCTAssertTrue(try RunGit.commitAll(in: worktree, message: "Add feature"))
+        XCTAssertFalse(try RunGit.commitAll(in: worktree, message: "Nothing"), "nothing left to commit")
+        XCTAssertEqual(RunGit.changedFiles(repo: repo, base: "main", branch: "ab/feature/x"), ["feature.txt"])
+
+        // A dirty checkout on main refuses.
+        try "x".write(toFile: repo + "/tracked.txt", atomically: true, encoding: .utf8)
+        try RunGit.commitAll(in: repo, message: "Tracked file")
+        try "changed".write(toFile: repo + "/tracked.txt", atomically: true, encoding: .utf8)
+        XCTAssertThrowsError(try RunGit.merge(branch: "ab/feature/x", into: "main", repo: repo, message: "Merge x"))
+        _ = RunGit.git(["checkout", "tracked.txt"], in: repo)
+
+        // On another branch, the merge happens in a temporary worktree.
+        _ = RunGit.git(["checkout", "-b", "my-work"], in: repo)
+        try RunGit.merge(branch: "ab/feature/x", into: "main", repo: repo, message: "Merge x")
+        XCTAssertEqual(RunGit.git(["show", "main:feature.txt"], in: repo).output, "hello")
+        XCTAssertEqual(RunGit.currentBranch(repo), "my-work", "your checkout is untouched")
+    }
+
+    func testGlobs() {
+        XCTAssertTrue(Glob.matches("src/payments/charge.ts", "**/payments/**"))
+        XCTAssertTrue(Glob.matches("payments/x.ts", "**/payments/**"))
+        XCTAssertTrue(Glob.matches("deploy/k8s/app.yml", "deploy/**"))
+        XCTAssertFalse(Glob.matches("src/deploy.ts", "deploy/**"))
+        XCTAssertTrue(Glob.matches("README.md", "*.md"))
+        XCTAssertFalse(Glob.matches("docs/a.md", "*.md"))
+    }
+
+    func testChecksStopAtTheFirstFailure() {
+        let directory = NSTemporaryDirectory()
+        let passed = CheckRunner.run([(directory, "echo hello")], shell: "/bin/zsh", environment: ProcessInfo.processInfo.environment)
+        XCTAssertTrue(passed.passed)
+        XCTAssertTrue(passed.output.contains("hello"))
+        let failed = CheckRunner.run([(directory, "echo one"), (directory, "echo boom >&2; exit 3"), (directory, "echo never")],
+                                     shell: "/bin/zsh", environment: ProcessInfo.processInfo.environment)
+        XCTAssertFalse(failed.passed)
+        XCTAssertTrue(failed.output.contains("boom"))
+        XCTAssertTrue(failed.output.contains("Exit status 3"))
+        XCTAssertFalse(failed.output.contains("never"))
+    }
+}

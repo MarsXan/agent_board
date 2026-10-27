@@ -17,6 +17,8 @@ final class HookBridge {
     let reporterPath: String
     let settingsPath: String
     let eventsPath: String
+    /// Each console's last Stop payload, which holds Claude's final message for workflow verdicts.
+    let resultsPath: String
     var onEvent: ((HookEvent) -> Void)?
 
     private var handle: FileHandle?
@@ -42,6 +44,10 @@ final class HookBridge {
     # It appends "<console>\\t<event>\\t<field value>" to the app's event log.
     payload=$(cat)
     [ -n "$AGENTBOARD_EVENTS" ] && [ -n "$AGENTBOARD_CONSOLE" ] || exit 0
+    # Keep the whole Stop payload: workflow steps read their verdict from Claude's final message.
+    if [ "$1" = "stop" ] && [ -n "$AGENTBOARD_RESULTS" ]; then
+      printf '%s' "$payload" > "$AGENTBOARD_RESULTS/$(printf '%s' "$AGENTBOARD_CONSOLE" | tr '/' '_').json" 2>/dev/null
+    fi
     detail=""
     if [ -n "$2" ]; then
       detail=$(printf '%s' "$payload" | /usr/bin/plutil -extract "$2" raw -o - - 2>/dev/null | tr '\\t\\r\\n' '   ' | cut -c1-400)
@@ -56,6 +62,15 @@ final class HookBridge {
         reporterPath = support.appendingPathComponent("hooks/report.sh").path
         settingsPath = support.appendingPathComponent("hooks/settings.json").path
         eventsPath = support.appendingPathComponent("run/events-\(getpid()).log").path
+        resultsPath = support.appendingPathComponent("run/results").path
+    }
+
+    /// The final message of a console's last turn, from the Stop payload the reporter saved.
+    func lastMessage(console: String) -> String? {
+        let file = resultsPath + "/" + console.replacingOccurrences(of: "/", with: "_") + ".json"
+        guard let data = FileManager.default.contents(atPath: file),
+              let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return payload["last_assistant_message"] as? String
     }
 
     func start() {
@@ -79,6 +94,15 @@ final class HookBridge {
         let runDirectory = (eventsPath as NSString).deletingLastPathComponent
         try fileManager.createDirectory(atPath: hooksDirectory, withIntermediateDirectories: true)
         try fileManager.createDirectory(atPath: runDirectory, withIntermediateDirectories: true)
+        try fileManager.createDirectory(atPath: resultsPath, withIntermediateDirectories: true)
+        // Results older than a week belong to consoles that are long gone.
+        for file in (try? fileManager.contentsOfDirectory(atPath: resultsPath)) ?? [] {
+            let path = resultsPath + "/" + file
+            if let modified = (try? fileManager.attributesOfItem(atPath: path))?[.modificationDate] as? Date,
+               modified < Date().addingTimeInterval(-7 * 86_400) {
+                try? fileManager.removeItem(atPath: path)
+            }
+        }
         // Logs from earlier runs whose app process is gone.
         for file in (try? fileManager.contentsOfDirectory(atPath: runDirectory)) ?? [] {
             guard file.hasPrefix("events-"), let pid = Int32(file.dropFirst(7).dropLast(4)), kill(pid, 0) != 0 else { continue }

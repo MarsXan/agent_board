@@ -1,0 +1,219 @@
+import Foundation
+
+struct CommandOutput {
+    var status: Int32
+    var output: String
+    var error: String
+
+    var succeeded: Bool { status == 0 }
+    var combined: String { [output, error].filter { !$0.isEmpty }.joined(separator: "\n") }
+}
+
+/// Runs a process with a timeout, reading stdout and stderr together so neither pipe can fill up.
+enum ProcessRunner {
+    static func run(_ executable: String, _ arguments: [String], in directory: String? = nil,
+                    environment: [String: String]? = nil, timeout: TimeInterval = 120) -> CommandOutput {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        if let directory { process.currentDirectoryURL = URL(fileURLWithPath: directory) }
+        if let environment { process.environment = environment }
+        let output = Pipe()
+        let errors = Pipe()
+        process.standardOutput = output
+        process.standardError = errors
+        process.standardInput = FileHandle.nullDevice
+        do { try process.run() } catch { return CommandOutput(status: -1, output: "", error: error.localizedDescription) }
+
+        var outData = Data()
+        var errData = Data()
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global().async { outData = output.fileHandleForReading.readDataToEndOfFile(); group.leave() }
+        group.enter()
+        DispatchQueue.global().async { errData = errors.fileHandleForReading.readDataToEndOfFile(); group.leave() }
+        if group.wait(timeout: .now() + timeout) == .timedOut {
+            process.terminate()
+            _ = group.wait(timeout: .now() + 5)
+            return CommandOutput(status: -2, output: String(decoding: outData, as: UTF8.self),
+                                 error: "Timed out after \(Int(timeout)) seconds")
+        }
+        process.waitUntilExit()
+        return CommandOutput(status: process.terminationStatus,
+                             output: String(decoding: outData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines),
+                             error: String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+}
+
+struct GitFailure: LocalizedError {
+    let errorDescription: String?
+
+    init(_ message: String) {
+        errorDescription = message
+    }
+}
+
+/// Git for runs: a branch and worktree per repository, commits, merges, pull requests and tags.
+enum RunGit {
+    static func git(_ arguments: [String], in directory: String, environment: [String: String]? = nil) -> CommandOutput {
+        ProcessRunner.run("/usr/bin/git", arguments, in: directory, environment: environment)
+    }
+
+    static func repositoryRoot(of path: String) -> String? {
+        let result = git(["rev-parse", "--show-toplevel"], in: path)
+        return result.succeeded && !result.output.isEmpty ? result.output : nil
+    }
+
+    static func currentBranch(_ repo: String) -> String? {
+        let result = git(["symbolic-ref", "--quiet", "--short", "HEAD"], in: repo)
+        return result.succeeded ? result.output : nil
+    }
+
+    static func branchExists(_ branch: String, in repo: String) -> Bool {
+        git(["rev-parse", "--verify", "--quiet", "refs/heads/\(branch)"], in: repo).succeeded
+    }
+
+    /// `git init` with a first commit, so runs have a main branch to start from.
+    static func initialize(_ path: String, main: String) throws {
+        try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+        for arguments in [["init", "-b", main], ["add", "-A"], ["commit", "--allow-empty", "-m", "Initial commit"]] {
+            let result = git(arguments, in: path)
+            guard result.succeeded else { throw GitFailure("git \(arguments.first!) failed: \(result.combined)") }
+        }
+    }
+
+    /// The run's worktree in `repo`: created on `branch` from `base`, or reused when it's already there.
+    static func worktree(repo: String, branch: String, base: String, at path: String) throws -> String {
+        if FileManager.default.fileExists(atPath: path), repositoryRoot(of: path) != nil { return path }
+        try FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        let arguments = branchExists(branch, in: repo)
+            ? ["worktree", "add", path, branch]
+            : ["worktree", "add", "-b", branch, path, branchExists(base, in: repo) ? base : "HEAD"]
+        let result = git(arguments, in: repo)
+        guard result.succeeded else { throw GitFailure("Couldn't create the run's worktree: \(result.combined)") }
+        return path
+    }
+
+    /// Commits everything in `directory`. Returns false when there was nothing to commit.
+    @discardableResult
+    static func commitAll(in directory: String, message: String) throws -> Bool {
+        _ = git(["add", "-A"], in: directory)
+        guard !git(["diff", "--cached", "--quiet"], in: directory).succeeded else { return false }
+        let result = git(["commit", "-m", message], in: directory)
+        guard result.succeeded else { throw GitFailure("git commit failed: \(result.combined)") }
+        return true
+    }
+
+    static func changedFiles(repo: String, base: String, branch: String) -> [String] {
+        git(["diff", "--name-only", "\(base)...\(branch)"], in: repo).output
+            .split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+    }
+
+    static func hasGitHubRemote(_ repo: String) -> Bool {
+        git(["remote", "-v"], in: repo).output.contains("github.com")
+    }
+
+    /// Merges `branch` into `main` with a merge commit. Uses the repository's own checkout when it is on
+    /// `main` (and has no uncommitted changes to tracked files), and a temporary worktree otherwise.
+    static func merge(branch: String, into main: String, repo: String, message: String) throws {
+        let checkout: String
+        var temporary: String?
+        if currentBranch(repo) == main {
+            guard git(["status", "--porcelain", "--untracked-files=no"], in: repo).output.isEmpty else {
+                throw GitFailure("\(repo) has uncommitted changes on \(main); commit or stash them, then approve again")
+            }
+            checkout = repo
+        } else {
+            let path = NSTemporaryDirectory() + "agentboard-merge-\(UUID().uuidString.prefix(8))"
+            let added = git(["worktree", "add", path, main], in: repo)
+            guard added.succeeded else { throw GitFailure("Couldn't check out \(main) to merge: \(added.combined)") }
+            checkout = path
+            temporary = path
+        }
+        defer {
+            if let temporary {
+                _ = git(["worktree", "remove", "--force", temporary], in: repo)
+            }
+        }
+        let merged = git(["merge", "--no-ff", "--no-edit", "-m", message, branch], in: checkout)
+        guard merged.succeeded else {
+            _ = git(["merge", "--abort"], in: checkout)
+            throw GitFailure("Merging \(branch) into \(main) hit conflicts: \(merged.combined)")
+        }
+    }
+
+    /// Pushes the branch and opens a pull request with `gh`. Returns its URL.
+    static func openPullRequest(branch: String, base: String, title: String, body: String, worktree: String,
+                                environment: [String: String]) throws -> String {
+        let pushed = git(["push", "-u", "origin", branch], in: worktree, environment: environment)
+        guard pushed.succeeded else { throw GitFailure("git push failed: \(pushed.combined)") }
+        let created = ProcessRunner.run("/usr/bin/env", ["gh", "pr", "create", "--base", base, "--head", branch, "--title", title, "--body", body],
+                                        in: worktree, environment: environment)
+        guard created.succeeded else { throw GitFailure("gh pr create failed: \(created.combined)") }
+        return created.output.split(separator: "\n").last.map(String.init) ?? created.output
+    }
+
+    static func tag(_ name: String, at ref: String, repo: String, message: String) throws {
+        let result = git(["tag", "-a", name, ref, "-m", message], in: repo)
+        guard result.succeeded else { throw GitFailure("git tag failed: \(result.combined)") }
+    }
+
+    static func removeWorktree(_ path: String, repo: String) {
+        _ = git(["worktree", "remove", path], in: repo)
+    }
+}
+
+/// Runs a check step's commands in order, stopping at the first failure.
+enum CheckRunner {
+    struct Result {
+        var passed: Bool
+        var output: String
+    }
+
+    static func run(_ commands: [(directory: String, command: String)], shell: String, environment: [String: String],
+                    timeout: TimeInterval = 1_200) -> Result {
+        guard !commands.isEmpty else { return Result(passed: true, output: "No checks are configured for this project.") }
+        var log: [String] = []
+        for (directory, command) in commands {
+            let result = ProcessRunner.run(shell, ["-c", command], in: directory, environment: environment, timeout: timeout)
+            let output = String(result.combined.suffix(3_000))
+            log.append("$ \(command)  (in \(directory))\n\(output)")
+            if !result.succeeded {
+                log.append("Exit status \(result.status)")
+                return Result(passed: false, output: log.joined(separator: "\n\n"))
+            }
+        }
+        return Result(passed: true, output: log.joined(separator: "\n\n"))
+    }
+}
+
+/// `**/payments/**`-style patterns for human-review-paths.
+enum Glob {
+    static func matches(_ path: String, _ pattern: String) -> Bool {
+        var regex = "^"
+        var index = pattern.startIndex
+        while index < pattern.endIndex {
+            let character = pattern[index]
+            let next = pattern.index(after: index)
+            if character == "*", next < pattern.endIndex, pattern[next] == "*" {
+                let afterStars = pattern.index(after: next)
+                if afterStars < pattern.endIndex, pattern[afterStars] == "/" {
+                    regex += "(?:.*/)?"
+                    index = pattern.index(after: afterStars)
+                } else {
+                    regex += ".*"
+                    index = afterStars
+                }
+                continue
+            }
+            switch character {
+            case "*": regex += "[^/]*"
+            case "?": regex += "[^/]"
+            default: regex += NSRegularExpression.escapedPattern(for: String(character))
+            }
+            index = next
+        }
+        regex += "$"
+        return path.range(of: regex, options: .regularExpression) != nil
+    }
+}

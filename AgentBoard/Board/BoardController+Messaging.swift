@@ -36,6 +36,10 @@ extension BoardController {
         let text = commandText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         if voice.isListening { voice.stop() }
+        if text.hasPrefix("/"), runSlashCommand(text) {
+            commandText = ""
+            return
+        }
         let (mentions, message) = Self.splitMentions(text)
 
         guard !mentions.isEmpty else {

@@ -1,0 +1,143 @@
+import Foundation
+
+struct WorkflowError: LocalizedError {
+    let errorDescription: String?
+    /// The project folder needs `git init` before runs can make branches.
+    var needsGit = false
+
+    init(_ message: String, needsGit: Bool = false) {
+        errorDescription = message
+        self.needsGit = needsGit
+    }
+}
+
+/// The open project's `.agentboard/` contents, and the runs working through them.
+@MainActor
+final class ProjectWorkspace: ObservableObject {
+    let root: URL
+    let files: ProjectFiles
+    @Published private(set) var config: ProjectConfig
+    @Published private(set) var roles: [AgentRole]
+    @Published private(set) var workflows: [WorkflowDefinition]
+    @Published private(set) var items: [WorkItem]
+    /// Files that couldn't be read.
+    @Published private(set) var problems: [String]
+    private(set) var runs: RunCoordinator!
+
+    private init(root: URL, contents: ProjectFiles.Contents) {
+        self.root = root
+        files = ProjectFiles(root: root)
+        config = contents.config
+        roles = contents.roles
+        workflows = contents.workflows
+        items = contents.items
+        problems = contents.problems
+        runs = RunCoordinator(workspace: self)
+    }
+
+    /// The workspace for a folder that has `.agentboard/`, or nil.
+    static func open(_ path: String) -> ProjectWorkspace? {
+        let files = ProjectFiles(root: URL(fileURLWithPath: path))
+        guard files.exists, let contents = try? files.load() else { return nil }
+        return ProjectWorkspace(root: files.root, contents: contents)
+    }
+
+    static func setUp(_ path: String) throws -> ProjectWorkspace {
+        let files = ProjectFiles(root: URL(fileURLWithPath: path))
+        let contents = try files.setUp(name: files.root.lastPathComponent)
+        return ProjectWorkspace(root: files.root, contents: contents)
+    }
+
+    func reload() {
+        guard let contents = try? files.load() else { return }
+        config = contents.config
+        roles = contents.roles
+        workflows = contents.workflows
+        items = contents.items
+        problems = contents.problems
+    }
+
+    // MARK: Lookups
+
+    func role(_ name: String?) -> AgentRole? {
+        guard let name else { return nil }
+        return roles.first { $0.name == name }
+    }
+
+    func workflow(_ id: String?) -> WorkflowDefinition? {
+        guard let id else { return nil }
+        return workflows.first { $0.id == id }
+    }
+
+    /// The item's own workflow, or the first one that lists its kind.
+    func workflow(for item: WorkItem) -> WorkflowDefinition? {
+        workflow(item.workflow) ?? workflows.first { $0.forKinds.contains(item.kind) }
+    }
+
+    func item(_ id: String?) -> WorkItem? {
+        guard let id else { return nil }
+        return items.first { $0.id == id }
+    }
+
+    var isGitRepository: Bool { RunGit.repositoryRoot(of: root.path) != nil }
+
+    func initializeGit() throws {
+        try RunGit.initialize(root.path, main: config.main)
+    }
+
+    // MARK: Changes
+
+    @discardableResult
+    func addItem(kind: ItemKind, title: String, body: String = "", priority: ItemPriority = .medium,
+                 components: [String] = [], parent: String? = nil) throws -> WorkItem {
+        var item = WorkItem(id: ProjectFiles.newItemID(title: title, existing: Set(items.map(\.id))), kind: kind, title: title)
+        item.body = body
+        item.priority = priority
+        item.components = components
+        item.parent = parent
+        try files.save(item)
+        items.append(item)
+        return item
+    }
+
+    func save(_ item: WorkItem) throws {
+        try files.save(item)
+        if let index = items.firstIndex(where: { $0.id == item.id }) { items[index] = item } else { items.append(item) }
+    }
+
+    func deleteItem(_ id: String) throws {
+        try files.deleteItem(id)
+        items.removeAll { $0.id == id }
+    }
+
+    func save(_ role: AgentRole, replacing oldName: String? = nil) throws {
+        if let oldName, oldName != role.name { try files.deleteRole(oldName) }
+        try files.save(role)
+        roles.removeAll { $0.name == role.name || $0.name == oldName }
+        roles.append(role)
+        roles.sort { $0.name < $1.name }
+    }
+
+    func deleteRole(_ name: String) throws {
+        try files.deleteRole(name)
+        roles.removeAll { $0.name == name }
+    }
+
+    func save(_ workflow: WorkflowDefinition, replacing oldID: String? = nil) throws {
+        if let oldID, oldID != workflow.id { try files.deleteWorkflow(oldID) }
+        try files.save(workflow)
+        workflows.removeAll { $0.id == workflow.id || $0.id == oldID }
+        workflows.append(workflow)
+        workflows.sort { $0.id < $1.id }
+    }
+
+    func deleteWorkflow(_ id: String) throws {
+        try files.deleteWorkflow(id)
+        workflows.removeAll { $0.id == id }
+    }
+
+    func save(_ config: ProjectConfig) throws {
+        try files.save(config)
+        self.config = config
+    }
+}

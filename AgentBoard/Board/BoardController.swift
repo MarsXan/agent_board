@@ -31,6 +31,9 @@ final class BoardController: NSObject, ObservableObject {
     var commandBarFocused = false
 
     // Settings for consoles started from now on.
+    /// The project's `.agentboard/` workflows, agents, items and runs, when it has them.
+    @Published var workspace: ProjectWorkspace?
+
     @Published var defaultKind: AgentKind { didSet { scheduleSave() } }
     @Published var permissionMode: String? { didSet { scheduleSave() } }
     @Published var useWorktrees: Bool { didSet { scheduleSave() } }
@@ -64,7 +67,10 @@ final class BoardController: NSObject, ObservableObject {
         defaultKind = saved?.defaultKind ?? .claude
         permissionMode = saved?.permissionMode
         useWorktrees = saved?.useWorktrees ?? false
+        // Loaded before consoles restore, so workflow consoles can rebuild their launch settings.
+        workspace = ProjectWorkspace.open(saved?.projectPath ?? NSHomeDirectory())
         super.init()
+        workspace?.runs.board = self
 
         scrollView.documentView = canvas
         scrollView.allowsMagnification = true
@@ -79,10 +85,13 @@ final class BoardController: NSObject, ObservableObject {
         canvas.onBackgroundMouseDown = { [weak self] in self?.focus(nil) }
 
         HookBridge.shared.onEvent = { [weak self] event in
-            self?.tiles.first { $0.id == event.tileID }?.apply(event)
+            guard let self, let tile = self.tiles.first(where: { $0.id == event.tileID }) else { return }
+            tile.apply(event)
+            if tile.runID != nil { self.workspace?.runs.consoleEvent(event, tile: tile) }
         }
         HookBridge.shared.start()
         Notifier.shared.onOpen = { [weak self] id in self?.reveal(tileID: id) }
+        Notifier.shared.onOpenRun = { [weak self] id in self?.revealRun(id) }
         Notifier.shared.setUp()
         voice.onTranscript = { [weak self] text in self?.commandText = text }
         voice.onError = { [weak self] message in self?.showToast(message) }
@@ -117,6 +126,7 @@ final class BoardController: NSObject, ObservableObject {
         savedBoard = nil
         viewportChanged()
         revision += 1
+        workspace?.runs.boardRestored()
     }
 
     // MARK: Consoles
@@ -167,7 +177,7 @@ final class BoardController: NSObject, ObservableObject {
     }
 
     @discardableResult
-    private func addTile(_ record: TileRecord) -> TileView {
+    func addTile(_ record: TileRecord) -> TileView {
         let tile = TileView(record: record)
         tile.delegate = self
         nextZ += 1
@@ -179,13 +189,14 @@ final class BoardController: NSObject, ObservableObject {
     }
 
     func remove(_ tile: TileView) {
+        if tile.runID != nil { workspace?.runs.consoleClosed(tile) }
         tile.stop()
         tile.removeFromSuperview()
         tiles.removeAll { $0 === tile }
         selection.remove(tile.id)
         tileCount = tiles.count
         refreshTeamFrame(tile.teamID)
-        Notifier.shared.setBadge(count: tiles.filter { $0.status == .needsYou }.count)
+        updateBadge()
         revision += 1
         scheduleSave()
     }
@@ -196,7 +207,7 @@ final class BoardController: NSObject, ObservableObject {
     }
 
     /// First grid slot, reading from the top-left of the viewport, that doesn't overlap a tile or team.
-    private func freeSlot(for size: NSSize) -> NSPoint {
+    func freeSlot(for size: NSSize) -> NSPoint {
         let visible = scrollView.documentVisibleRect
         let gap = Self.gap
         let taken = tiles.map(\.frame) + teamFrames.values.map(\.frame)
@@ -317,7 +328,13 @@ final class BoardController: NSObject, ObservableObject {
         panel.prompt = "Use Folder"
         panel.message = "New consoles start in this folder."
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        if let active = workspace?.runs.activeRuns.count, active > 0 {
+            showToast("\(active) run\(active == 1 ? "" : "s") in \(projectName) pause until you open it again")
+        }
         projectPath = url.path
+        workspace = ProjectWorkspace.open(url.path)
+        workspace?.runs.board = self
+        revision += 1
         scheduleSave()
     }
 
@@ -394,7 +411,7 @@ extension BoardController: TileViewDelegate {
     func tileActivityDidChange(_ tile: TileView, previousStatus: AgentStatus) {
         refreshTeamFrame(tile.teamID)
         revision += 1
-        Notifier.shared.setBadge(count: tiles.filter { $0.status == .needsYou }.count)
+        updateBadge()
         guard tile.status != previousStatus, !NSApp.isActive else { return }
         switch tile.status {
         case .needsYou:
@@ -410,7 +427,8 @@ extension BoardController: TileViewDelegate {
     }
 
     func launchSpec(for tile: TileView) -> AgentLauncher.LaunchSpec {
-        AgentLauncher.LaunchSpec(kind: tile.kind, sessionID: tile.sessionID,
+        if tile.runID != nil, let spec = workspace?.runs.launchSpec(for: tile) { return spec }
+        return AgentLauncher.LaunchSpec(kind: tile.kind, sessionID: tile.sessionID,
                                  systemPrompt: tile.kind == .claude ? systemPrompt(for: tile) : nil,
                                  permissionMode: tile.kind == .claude ? permissionMode : nil)
     }

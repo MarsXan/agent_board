@@ -41,6 +41,9 @@ struct TileRecord: Codable {
     var role: String?
     /// The repository this console's git worktree belongs to; `cwd` is then the worktree folder.
     var worktreeOf: String?
+    /// Set for a console that runs a workflow step.
+    var runID: String?
+    var nodeID: String?
 }
 
 extension TileRecord {

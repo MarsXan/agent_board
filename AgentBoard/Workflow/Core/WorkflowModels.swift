@@ -71,7 +71,8 @@ struct ProjectConfig: Equatable, Codable {
     var name: String
     var idea = ""
     var components: [ProjectComponent] = []
-    var defaults = AgentSettings(model: "sonnet", effort: "medium", permission: "acceptEdits")
+    /// Consoles default to auto mode, so agents aren't stopped for approval of routine commands.
+    var defaults = AgentSettings(model: "sonnet", effort: "medium", permission: "auto")
     var merge: MergePolicy = .auto
     var main = "main"
     var concurrency = 6

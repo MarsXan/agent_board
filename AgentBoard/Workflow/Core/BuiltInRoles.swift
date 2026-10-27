@@ -13,7 +13,6 @@ enum BuiltInRoles {
         description: Turns an idea into a product requirements document a team can build from.
         model: opus
         effort: high
-        permission: acceptEdits
         verdicts: [pass, escalate]
         color: purple
         ---
@@ -39,7 +38,6 @@ enum BuiltInRoles {
         description: Designs the system for the PRD and records the decisions as ADRs.
         model: opus
         effort: high
-        permission: acceptEdits
         verdicts: [pass, escalate]
         color: purple
         ---
@@ -101,7 +99,6 @@ enum BuiltInRoles {
         description: Turns the PRD and architecture into milestones and a backlog of small items, or plans a smaller change.
         model: opus
         effort: high
-        permission: acceptEdits
         verdicts: [pass, escalate]
         color: purple
         ---
@@ -126,7 +123,6 @@ enum BuiltInRoles {
         description: Writes a short, testable spec for one feature or change.
         model: opus
         effort: high
-        permission: acceptEdits
         verdicts: [pass, escalate]
         color: purple
         ---
@@ -150,7 +146,6 @@ enum BuiltInRoles {
         description: Implements a spec on the run's branch, with tests, and addresses review feedback.
         model: opus
         effort: high
-        permission: acceptEdits
         verdicts: [pass, escalate]
         color: blue
         ---
@@ -174,7 +169,6 @@ enum BuiltInRoles {
         description: Fixes a bug at its root cause, keeping the test that reproduces it.
         model: opus
         effort: high
-        permission: acceptEdits
         verdicts: [pass, escalate]
         color: blue
         ---
@@ -211,7 +205,6 @@ enum BuiltInRoles {
         description: Writes an automated test that fails because of the reported bug.
         model: sonnet
         effort: medium
-        permission: acceptEdits
         verdicts: [pass, escalate]
         color: blue
         ---
@@ -411,7 +404,6 @@ enum BuiltInRoles {
         description: Prepares a release, from the version number to the changelog.
         model: sonnet
         effort: medium
-        permission: acceptEdits
         verdicts: [pass, escalate]
         color: yellow
         ---
@@ -428,7 +420,6 @@ enum BuiltInRoles {
         description: Updates the README and documentation for a change.
         model: haiku
         effort: low
-        permission: acceptEdits
         verdicts: [pass, escalate]
         color: gray
         ---
@@ -443,7 +434,6 @@ enum BuiltInRoles {
         description: Answers a technical question with evidence, as a short findings document.
         model: sonnet
         effort: medium
-        permission: acceptEdits
         verdicts: [pass, escalate]
         color: gray
         ---

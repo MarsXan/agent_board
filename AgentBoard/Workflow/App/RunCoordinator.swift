@@ -1,0 +1,619 @@
+import AppKit
+
+/// Carries out what the workflow machine decides: a console for each agent step, commands for checks,
+/// git for merges, sub-runs for a backlog. Runs are saved after every change and resume after a relaunch.
+@MainActor
+final class RunCoordinator: ObservableObject {
+    @Published private(set) var runs: [RunState] = []
+    unowned let workspace: ProjectWorkspace
+    weak var board: BoardController?
+
+    /// Messages to type into a console as soon as Claude is ready in it.
+    private var pendingMessages: [UUID: String] = [:]
+    /// Consoles restored after a relaunch whose step was mid-turn.
+    private var resumeAfterRelaunch: Set<UUID> = []
+    /// Agent steps waiting for a free console slot.
+    private var queue: [(run: String, node: String)] = []
+    /// Check and git steps to start again once the board is up.
+    private var restartAfterRelaunch: [(run: String, node: String)] = []
+    /// Messages typed into a console that Claude hasn't taken yet (no prompt event), with the attempt count.
+    private var unconfirmed: [UUID: (message: String, attempt: Int)] = [:]
+
+    init(workspace: ProjectWorkspace) {
+        self.workspace = workspace
+        loadRuns()
+    }
+
+    // MARK: Queries
+
+    func run(_ id: String?) -> RunState? {
+        guard let id else { return nil }
+        return runs.first { $0.id == id }
+    }
+
+    func latestRun(for itemID: String) -> RunState? {
+        runs.filter { $0.itemID == itemID }.max { $0.createdAt < $1.createdAt }
+    }
+
+    var waitingRuns: [RunState] { runs.filter { $0.status == .waiting } }
+    var activeRuns: [RunState] { runs.filter { !$0.status.isFinished } }
+
+    func title(of nodeID: String, in run: RunState) -> String {
+        guard let workflow = workspace.workflow(run.workflowID), let node = workflow.node(nodeID) else { return nodeID }
+        return WorkflowMachine(workflow: workflow, roles: workspace.roles).title(node)
+    }
+
+    func taskFile(_ runID: String, _ nodeID: String, round: Int) -> URL {
+        folder(runID).appendingPathComponent("prompts/\(nodeID)-\(round).md")
+    }
+
+    // MARK: Starting and answering
+
+    @discardableResult
+    func start(_ item: WorkItem, parentRun: String? = nil) throws -> RunState {
+        guard let workflow = workspace.workflow(for: item) else {
+            throw WorkflowError("No workflow handles \(item.kind.rawValue) items; add one in Workflows")
+        }
+        let errors = WorkflowValidator.validate(workflow, roles: workspace.roles, workflows: workspace.workflows.map(\.id))
+            .filter { $0.severity == .error }
+        if let first = errors.first {
+            throw WorkflowError("The \(workflow.name) workflow needs fixing first: \(first.message)\(first.node.map { " (\($0))" } ?? "")")
+        }
+        guard workspace.isGitRepository else {
+            throw WorkflowError("\(workspace.root.lastPathComponent) isn't a git repository yet", needsGit: true)
+        }
+        let id = RunState.newID(for: item)
+        var run = RunState(id: id, itemID: item.id, workflowID: workflow.id, branch: RunState.branchName(for: item, runID: id))
+        run.parentRun = parentRun
+        runs.append(run)
+        mutate(id) { run, machine in machine.start(&run) }
+        return self.run(id) ?? run
+    }
+
+    func answer(_ runID: String, _ answer: HumanAnswer, note: String? = nil) {
+        guard let run = run(runID), run.status == .waiting, let wait = run.waiting,
+              let workflow = workspace.workflow(run.workflowID) else { return }
+        // Approving a merge that stopped on human-review-paths runs the merge again, now approved.
+        if !wait.isGate, answer == .approved, workflow.node(wait.node)?.kind == .git {
+            update(runID) { $0.mergeApproved = true }
+            mutate(runID) { run, machine in machine.answer(.sentBack, note: note, in: &run) }
+            return
+        }
+        mutate(runID) { run, machine in machine.answer(answer, note: note, in: &run) }
+    }
+
+    func cancel(_ runID: String) {
+        guard let run = run(runID), !run.status.isFinished else { return }
+        for state in run.nodes.values where state.status == .running {
+            if let id = state.tileID, let tile = board?.tile(id: id) { tile.pause() }
+        }
+        queue.removeAll { $0.run == runID }
+        mutate(runID) { run, machine in machine.cancel(&run, reason: "Cancelled by you") }
+    }
+
+    // MARK: Console events
+
+    func consoleEvent(_ event: HookEvent, tile: TileView) {
+        guard let runID = tile.runID, let nodeID = tile.nodeID, event.generation == tile.generation else { return }
+        switch event.name {
+        case "session_start":
+            // Give the TUI a moment to take input after its startup hooks.
+            if let message = pendingMessages.removeValue(forKey: tile.id) {
+                deliver(message, to: tile, after: 2)
+            } else if resumeAfterRelaunch.remove(tile.id) != nil, let run = run(runID), run.node(nodeID).status == .running {
+                deliver(StepPrompt.resume(taskFile: taskFile(runID, nodeID, round: run.node(nodeID).round).path), to: tile, after: 2)
+            }
+        case "prompt":
+            unconfirmed[tile.id] = nil
+        case "stop":
+            stepEnded(runID, nodeID, tile: tile)
+        case "session_end", "exited":
+            guard let run = run(runID), run.node(nodeID).status == .running, run.node(nodeID).tileID == tile.id else { return }
+            let name = title(of: nodeID, in: run)
+            mutate(runID) { run, machine in machine.stop(at: nodeID, reason: "\(name)'s console exited", in: &run) }
+        default:
+            break
+        }
+    }
+
+    /// A person closed a run's console.
+    func consoleClosed(_ tile: TileView) {
+        pendingMessages[tile.id] = nil
+        guard let runID = tile.runID, let nodeID = tile.nodeID, let run = run(runID),
+              run.node(nodeID).status == .running, run.node(nodeID).tileID == tile.id else { return }
+        let name = title(of: nodeID, in: run)
+        mutate(runID) { run, machine in machine.stop(at: nodeID, reason: "You closed \(name)'s console", in: &run) }
+    }
+
+    /// After a relaunch, once the board's consoles are back.
+    func boardRestored() {
+        for run in activeRuns {
+            for (nodeID, state) in run.nodes where state.status == .running {
+                if let tileID = state.tileID, board?.tile(id: tileID) == nil,
+                   workspace.workflow(run.workflowID)?.node(nodeID)?.kind == .agent {
+                    let name = title(of: nodeID, in: run)
+                    mutate(run.id) { run, machine in machine.stop(at: nodeID, reason: "\(name)'s console is gone", in: &run) }
+                }
+            }
+        }
+        let restart = restartAfterRelaunch
+        restartAfterRelaunch = []
+        for (runID, nodeID) in restart {
+            guard let run = run(runID), let node = workspace.workflow(run.workflowID)?.node(nodeID) else { continue }
+            switch node.kind {
+            case .check: runCheck(runID, nodeID)
+            case .git: runGit(runID, nodeID, node.action ?? .merge)
+            case .workflow: advanceChildren(runID, nodeID)
+            case .agent: startAgent(runID, nodeID)
+            default: break
+            }
+        }
+    }
+
+    func launchSpec(for tile: TileView) -> AgentLauncher.LaunchSpec? {
+        guard let runID = tile.runID, let nodeID = tile.nodeID, let run = run(runID),
+              let workflow = workspace.workflow(run.workflowID), let node = workflow.node(nodeID),
+              let item = workspace.item(run.itemID) else { return nil }
+        let role = workspace.role(node.role)
+        let config = workspace.config
+        let model = node.settings.model ?? role?.model ?? config.defaults.model
+        var agentsJSON: String?
+        if let role {
+            var definition: [String: Any] = ["description": role.description.isEmpty ? role.title : role.description, "prompt": role.prompt]
+            if let tools = role.tools { definition["tools"] = tools }
+            if let model { definition["model"] = model }
+            agentsJSON = (try? JSONSerialization.data(withJSONObject: [role.name: definition])).flatMap { String(data: $0, encoding: .utf8) }
+        }
+        let packs = (role?.packs ?? []) + (config.component(node.component)?.packs ?? [])
+        let pluginDirs = packs.compactMap { name in config.packs.first { $0.name == name }?.value }
+            .map { ($0 as NSString).expandingTildeInPath }
+        let stepTitle = WorkflowMachine(workflow: workflow, roles: workspace.roles).title(node)
+        return AgentLauncher.LaunchSpec(
+            kind: .claude, sessionID: tile.sessionID,
+            systemPrompt: StepPrompt.identity(stepTitle: stepTitle, item: item, workflow: workflow),
+            permissionMode: node.settings.permission ?? role?.permission ?? config.defaults.permission,
+            model: model, effort: node.settings.effort ?? role?.effort ?? config.defaults.effort,
+            agentsJSON: agentsJSON, agentName: role?.name, pluginDirs: pluginDirs, addDirs: [folder(runID).path])
+    }
+
+    // MARK: Changing runs
+
+    /// Applies a machine transition, saves the run and performs what it asks for.
+    private func mutate(_ runID: String, _ change: (inout RunState, WorkflowMachine) -> [RunEffect]) {
+        guard let index = runs.firstIndex(where: { $0.id == runID }) else { return }
+        guard let workflow = workspace.workflow(runs[index].workflowID) else {
+            runs[index].status = .failed
+            runs[index].log("The workflow \(runs[index].workflowID) no longer exists")
+            save(runs[index])
+            return
+        }
+        var run = runs[index]
+        let effects = change(&run, WorkflowMachine(workflow: workflow, roles: workspace.roles))
+        run.updatedAt = Date()
+        runs[index] = run
+        save(run)
+        board?.runsChanged()
+        perform(effects, runID: runID)
+    }
+
+    /// A bookkeeping change with nothing to perform.
+    private func update(_ runID: String, _ change: (inout RunState) -> Void) {
+        guard let index = runs.firstIndex(where: { $0.id == runID }) else { return }
+        change(&runs[index])
+        runs[index].updatedAt = Date()
+        save(runs[index])
+    }
+
+    private func perform(_ effects: [RunEffect], runID: String) {
+        for effect in effects {
+            switch effect {
+            case .startAgent(let node, _): startAgent(runID, node)
+            case .runCheck(let node): runCheck(runID, node)
+            case .runGit(let node, let action): runGit(runID, node, action)
+            case .startChildren(let node): startChildren(runID, node)
+            case .waitForPerson(let node): waiting(runID, node)
+            case .finished(let status): finished(runID, status)
+            }
+        }
+    }
+
+    private func stop(_ runID: String, _ nodeID: String, _ reason: String, detail: String? = nil) {
+        mutate(runID) { run, machine in machine.stop(at: nodeID, reason: reason, detail: detail, in: &run) }
+    }
+
+    // MARK: Agent steps
+
+    private func startAgent(_ runID: String, _ nodeID: String) {
+        guard let board, let run = run(runID), let workflow = workspace.workflow(run.workflowID),
+              let node = workflow.node(nodeID), let item = workspace.item(run.itemID) else { return }
+        let busy = runs.reduce(0) { total, other in
+            let workflow = workspace.workflow(other.workflowID)
+            return total + other.nodes.filter { id, state in
+                state.status == .running && workflow?.node(id)?.kind == .agent && !(other.id == runID && id == nodeID)
+            }.count
+        }
+        if busy >= max(1, workspace.config.concurrency) {
+            update(runID) {
+                $0.nodes[nodeID]?.status = .queued
+                $0.log("Waiting for a free console (the limit is \(self.workspace.config.concurrency))", node: nodeID)
+            }
+            queue.append((runID, nodeID))
+            board.runsChanged()
+            return
+        }
+        if run.node(nodeID).status == .queued { update(runID) { $0.nodes[nodeID]?.status = .running } }
+
+        let workdir: String
+        do {
+            workdir = try self.workdir(for: node, runID: runID)
+        } catch {
+            stop(runID, nodeID, error.localizedDescription)
+            return
+        }
+
+        let machine = WorkflowMachine(workflow: workflow, roles: workspace.roles)
+        let stepTitle = machine.title(node)
+        let current = self.run(runID) ?? run
+        let state = current.node(nodeID)
+        let earlier = current.records.suffix(12).map { record in
+            "\(workflow.node(record.node).map(machine.title) ?? record.node) (\(record.verdict)\(record.round > 1 ? ", round \(record.round)" : "")): \(record.summary)"
+        }
+        let context = StepPrompt.Context(project: workspace.config, item: item, workflow: workflow, node: node,
+                                         role: workspace.role(node.role), run: current, stepTitle: stepTitle,
+                                         workdir: workdir, earlier: earlier)
+        let file = taskFile(runID, nodeID, round: state.round)
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try StepPrompt.task(context).write(to: file, atomically: true, encoding: .utf8)
+        } catch {
+            stop(runID, nodeID, "Couldn't write the task for \(stepTitle): \(error.localizedDescription)")
+            return
+        }
+        let message = StepPrompt.message(taskFile: file.path)
+
+        if let id = state.tileID, let tile = board.tile(id: id), tile.isRunning {
+            if node.session == .resume, tile.canReceiveMessages, tile.status != .working {
+                deliver(message, to: tile)
+            } else {
+                pendingMessages[tile.id] = message
+                tile.restart(newSession: node.session == .fresh)
+            }
+        } else {
+            let made = board.makeRunConsole(runID: runID, nodeID: nodeID, name: stepTitle, workdir: workdir,
+                                            teamName: "\(item.kind.title): \(item.title)", teamID: current.teamID)
+            pendingMessages[made.tile.id] = message
+            update(runID) {
+                $0.nodes[nodeID]?.tileID = made.tile.id
+                $0.teamID = made.teamID
+            }
+        }
+        scheduleTimeout(runID, nodeID, round: state.round, minutes: node.timeout ?? 90)
+    }
+
+    private func stepEnded(_ runID: String, _ nodeID: String, tile: TileView) {
+        guard let run = run(runID), let workflow = workspace.workflow(run.workflowID), let node = workflow.node(nodeID),
+              run.node(nodeID).status == .running, run.node(nodeID).tileID == tile.id else { return }
+        let verdicts = node.verdicts(role: workspace.role(node.role))
+        let message = HookBridge.shared.lastMessage(console: tile.consoleTag) ?? ""
+        let stepTitle = title(of: nodeID, in: run)
+        guard let parsed = VerdictParser.parse(message, allowed: verdicts) else {
+            if run.node(nodeID).nudged {
+                stop(runID, nodeID, "\(stepTitle) finished without a verdict", detail: String(message.suffix(1_500)))
+            } else {
+                update(runID) {
+                    $0.nodes[nodeID]?.nudged = true
+                    $0.log("\(stepTitle) ended without a verdict; asking once more", node: nodeID)
+                }
+                deliver(StepPrompt.nudge(taskFile: taskFile(runID, nodeID, round: run.node(nodeID).round).path, verdicts: verdicts), to: tile)
+            }
+            return
+        }
+        if !parsed.items.isEmpty { addProposedItems(parsed.items, from: run) }
+        let record = StepRecord(node: nodeID, round: run.node(nodeID).round, verdict: parsed.verdict, summary: parsed.summary,
+                                findings: parsed.findings, artifacts: parsed.artifacts, startedAt: run.node(nodeID).startedAt)
+        mutate(runID) { run, machine in machine.finish(record, in: &run) }
+        dequeue()
+    }
+
+    /// Types a message and makes sure Claude took it: text typed while a console is still starting can be
+    /// lost, so with no prompt event after 10 seconds it presses Return (the text may be sitting in the
+    /// input), then types the message again, up to three times.
+    private func deliver(_ message: String, to tile: TileView, after delay: TimeInterval = 0) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak tile] in
+            guard let self, let tile, tile.isRunning else { return }
+            let attempt = (self.unconfirmed[tile.id]?.attempt ?? 0) + 1
+            self.unconfirmed[tile.id] = (message, attempt)
+            tile.sendMessage(message)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self, weak tile] in
+                guard let self, let tile, self.unconfirmed[tile.id]?.attempt == attempt, tile.isRunning, tile.status != .working else { return }
+                tile.sendReturn()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self, weak tile] in
+                    guard let self, let tile, self.unconfirmed[tile.id]?.attempt == attempt, tile.status != .working else { return }
+                    if attempt < 3 {
+                        self.deliver(message, to: tile)
+                    } else {
+                        self.unconfirmed[tile.id] = nil
+                        if let runID = tile.runID, let nodeID = tile.nodeID, let run = self.run(runID), run.node(nodeID).status == .running {
+                            self.stop(runID, nodeID, "\(self.title(of: nodeID, in: run)) isn't taking messages; check its console")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func addProposedItems(_ proposed: [ProposedItem], from run: RunState) {
+        var added = 0
+        for item in proposed where !workspace.items.contains(where: { $0.parent == run.itemID && $0.title == item.title }) {
+            if (try? workspace.addItem(kind: item.kind, title: item.title, body: item.body, priority: item.priority,
+                                       components: item.components, parent: run.itemID)) != nil { added += 1 }
+        }
+        update(run.id) { $0.log("Added \(added) backlog item\(added == 1 ? "" : "s")") }
+    }
+
+    private func dequeue() {
+        while let next = queue.first {
+            guard let run = run(next.run), !run.status.isFinished, run.node(next.node).status == .queued else {
+                queue.removeFirst()
+                continue
+            }
+            queue.removeFirst()
+            startAgent(next.run, next.node)
+            // Still queued means there's no free console yet.
+            if self.run(next.run)?.node(next.node).status == .queued { break }
+        }
+    }
+
+    private func scheduleTimeout(_ runID: String, _ nodeID: String, round: Int, minutes: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + Double(minutes) * 60) { [weak self] in
+            guard let self, let run = self.run(runID), run.node(nodeID).status == .running, run.node(nodeID).round == round else { return }
+            // Don't cut off an agent that is still working or waiting on a permission prompt.
+            if let id = run.node(nodeID).tileID, let tile = self.board?.tile(id: id), [.working, .needsYou].contains(tile.status) {
+                self.scheduleTimeout(runID, nodeID, round: round, minutes: 15)
+                return
+            }
+            self.stop(runID, nodeID, "\(self.title(of: nodeID, in: run)) didn't finish within \(minutes) minutes")
+        }
+    }
+
+    // MARK: Where steps work
+
+    /// The step's folder inside the run's worktree of the repository that holds its component.
+    private func workdir(for node: WorkflowNode, runID: String) throws -> String {
+        let folder: URL
+        if let component = workspace.config.component(node.component) {
+            folder = workspace.root.appendingPathComponent(component.path)
+        } else {
+            folder = workspace.root
+        }
+        let path = folder.standardizedFileURL.resolvingSymlinksInPath().path
+        guard let repo = RunGit.repositoryRoot(of: path) else {
+            throw WorkflowError("\(path) isn't in a git repository", needsGit: true)
+        }
+        let worktree = try worktree(repo: repo, runID: runID)
+        let realRepo = URL(fileURLWithPath: repo).resolvingSymlinksInPath().path
+        let relative = path.hasPrefix(realRepo) ? String(path.dropFirst(realRepo.count)) : ""
+        return worktree + relative
+    }
+
+    private func worktree(repo: String, runID: String) throws -> String {
+        guard let run = run(runID) else { throw WorkflowError("The run is gone") }
+        if let existing = run.worktrees[repo], FileManager.default.fileExists(atPath: existing) { return existing }
+        let path = NSHomeDirectory() + "/.agentboard/worktrees/\((repo as NSString).lastPathComponent)/\(runID)"
+        let made = try RunGit.worktree(repo: repo, branch: run.branch, base: workspace.config.main, at: path)
+        update(runID) {
+            $0.worktrees[repo] = made
+            $0.log("Working on branch \(run.branch) in \(made)")
+        }
+        return made
+    }
+
+    // MARK: Checks, git and sub-runs
+
+    private func runCheck(_ runID: String, _ nodeID: String) {
+        guard let run = run(runID), let node = workspace.workflow(run.workflowID)?.node(nodeID) else { return }
+        var commands: [(directory: String, command: String)] = []
+        do {
+            if !node.run.isEmpty {
+                let directory = try workdir(for: node, runID: runID)
+                commands = node.run.map { (directory, $0) }
+            } else {
+                let components = workspace.config.component(node.component).map { [$0] } ?? workspace.config.components
+                for component in components where !component.checks.isEmpty {
+                    let directory = try workdir(for: WorkflowNode(id: nodeID, kind: .check, component: component.id), runID: runID)
+                    commands += component.checks.map { (directory, $0.value) }
+                }
+            }
+        } catch {
+            stop(runID, nodeID, error.localizedDescription)
+            return
+        }
+        let round = run.node(nodeID).round
+        let environment = AgentLauncher.baseEnvironment()
+        let shell = AgentLauncher.shell
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = CheckRunner.run(commands, shell: shell, environment: environment)
+            DispatchQueue.main.async {
+                let record = StepRecord(node: nodeID, round: round, verdict: result.passed ? "pass" : "fail",
+                                        summary: result.passed ? "Checks passed" : "Checks failed", output: result.output)
+                self.mutate(runID) { run, machine in machine.finish(record, in: &run) }
+            }
+        }
+    }
+
+    private func runGit(_ runID: String, _ nodeID: String, _ action: GitAction) {
+        guard let run = run(runID), let item = workspace.item(run.itemID) else { return }
+        let config = workspace.config
+        let title = "\(item.kind.title): \(item.title)"
+        let personApproved = run.mergeApproved || run.records.contains { $0.verdict == HumanAnswer.approved.rawValue }
+        let tagName = Self.tagName(from: run)
+        let round = run.node(nodeID).round
+        let environment = AgentLauncher.baseEnvironment()
+        let worktrees = run.worktrees.sorted { $0.key < $1.key }
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            var notes: [String] = []
+            var needsApproval: [String] = []
+            var pullRequest: String?
+            var failure: String?
+            let ghAvailable = ProcessRunner.run("/usr/bin/env", ["gh", "--version"], environment: environment).succeeded
+            for (repo, worktree) in worktrees {
+                let name = (repo as NSString).lastPathComponent
+                do {
+                    try RunGit.commitAll(in: worktree, message: "\(title)\n\nAgentBoard run \(runID)")
+                    switch action {
+                    case .commit:
+                        notes.append("Committed in \(name)")
+                    case .tag:
+                        try RunGit.tag(tagName, at: config.main, repo: repo, message: title)
+                        notes.append("Tagged \(tagName) in \(name)")
+                    case .merge, .localMerge, .pullRequest:
+                        let changed = RunGit.changedFiles(repo: repo, base: config.main, branch: run.branch)
+                        guard !changed.isEmpty else {
+                            notes.append("\(name): nothing to merge")
+                            continue
+                        }
+                        let sensitive = changed.filter { file in config.humanReviewPaths.contains { Glob.matches(file, $0) } }
+                        if !sensitive.isEmpty, !personApproved {
+                            needsApproval += sensitive.map { "\(name)/\($0)" }
+                            continue
+                        }
+                        let usePullRequest = action == .pullRequest || (action == .merge && (config.merge == .pullRequest
+                            || (config.merge == .auto && ghAvailable && RunGit.hasGitHubRemote(repo))))
+                        if usePullRequest {
+                            let body = "Opened by AgentBoard run \(runID).\n\n" + item.body
+                            pullRequest = try RunGit.openPullRequest(branch: run.branch, base: config.main, title: title, body: body,
+                                                                     worktree: worktree, environment: environment)
+                            notes.append("Opened \(pullRequest ?? "a pull request") for \(name)")
+                        } else {
+                            try RunGit.merge(branch: run.branch, into: config.main, repo: repo, message: "Merge \(title)")
+                            notes.append("Merged into \(config.main) in \(name)")
+                        }
+                    }
+                } catch {
+                    failure = "\(name): \(error.localizedDescription)"
+                    break
+                }
+            }
+            DispatchQueue.main.async {
+                if let failure {
+                    self.stop(runID, nodeID, failure)
+                } else if !needsApproval.isEmpty {
+                    self.stop(runID, nodeID, "This change touches files that need your approval before it merges",
+                              detail: needsApproval.joined(separator: "\n"))
+                } else {
+                    if let pullRequest { self.update(runID) { $0.pullRequestURL = pullRequest } }
+                    let summary = notes.isEmpty ? "Nothing to do: no step changed any files" : notes.joined(separator: "; ")
+                    let record = StepRecord(node: nodeID, round: round, verdict: "pass", summary: summary)
+                    self.mutate(runID) { run, machine in machine.finish(record, in: &run) }
+                }
+            }
+        }
+    }
+
+    /// A semantic version mentioned by the release manager, or a dated tag.
+    private static func tagName(from run: RunState) -> String {
+        let text = run.records.map { $0.summary + " " + $0.artifacts.joined(separator: " ") }.joined(separator: " ")
+        if let range = text.range(of: #"v?\d+\.\d+\.\d+"#, options: .regularExpression) {
+            let version = String(text[range])
+            return version.hasPrefix("v") ? version : "v" + version
+        }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmm"
+        return "release-" + formatter.string(from: Date())
+    }
+
+    private func startChildren(_ runID: String, _ nodeID: String) {
+        update(runID) { $0.nodes[nodeID]?.childRuns = [] }
+        advanceChildren(runID, nodeID)
+    }
+
+    /// Starts the next backlog items, up to the node's `parallel`, and finishes the node when all are done.
+    private func advanceChildren(_ runID: String, _ nodeID: String) {
+        guard let run = run(runID), run.node(nodeID).status == .running,
+              let node = workspace.workflow(run.workflowID)?.node(nodeID) else { return }
+        let order: [ItemPriority] = [.urgent, .high, .medium, .low]
+        let children = workspace.items.filter { $0.parent == run.itemID }
+            .sorted { (order.firstIndex(of: $0.priority) ?? 9, $0.created) < (order.firstIndex(of: $1.priority) ?? 9, $1.created) }
+        let childRuns = run.node(nodeID).childRuns.compactMap(self.run)
+        let started = Set(childRuns.map(\.itemID))
+        let active = childRuns.filter { !$0.status.isFinished }
+        if active.count < max(1, node.parallel ?? 1), let next = children.first(where: { !started.contains($0.id) }) {
+            do {
+                let child = try start(next, parentRun: runID)
+                update(runID) {
+                    $0.nodes[nodeID]?.childRuns.append(child.id)
+                    $0.log("Started \(next.title)", node: nodeID)
+                }
+                advanceChildren(runID, nodeID)
+            } catch {
+                stop(runID, nodeID, "Couldn't start \(next.title): \(error.localizedDescription)")
+            }
+            return
+        }
+        guard active.isEmpty, children.allSatisfy({ started.contains($0.id) }) else { return }
+        let done = childRuns.filter { $0.status == .done }.count
+        let record = StepRecord(node: nodeID, round: run.node(nodeID).round, verdict: done == childRuns.count ? "pass" : "fail",
+                                summary: children.isEmpty ? "No backlog items" : "\(done) of \(childRuns.count) items done")
+        mutate(runID) { run, machine in machine.finish(record, in: &run) }
+    }
+
+    private func waiting(_ runID: String, _ nodeID: String) {
+        guard let run = run(runID), let wait = run.waiting, let item = workspace.item(run.itemID) else { return }
+        board?.runNeedsYou(run: run, item: item, message: wait.message)
+    }
+
+    private func finished(_ runID: String, _ status: RunStatus) {
+        guard let run = run(runID) else { return }
+        queue.removeAll { $0.run == runID }
+        if let item = workspace.item(run.itemID) { board?.runFinished(run: run, item: item) }
+        if let parentID = run.parentRun, let parent = self.run(parentID),
+           let nodeID = parent.nodes.first(where: { $0.value.childRuns.contains(runID) })?.key {
+            advanceChildren(parentID, nodeID)
+        }
+        dequeue()
+    }
+
+    // MARK: Saving
+
+    private func folder(_ runID: String) -> URL {
+        workspace.files.runsFolder.appendingPathComponent(runID, isDirectory: true)
+    }
+
+    private func save(_ run: RunState) {
+        let url = folder(run.id).appendingPathComponent("state.json")
+        do {
+            try FileManager.default.createDirectory(at: folder(run.id), withIntermediateDirectories: true)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.dateEncodingStrategy = .iso8601
+            try encoder.encode(run).write(to: url, options: .atomic)
+        } catch {
+            NSLog("AgentBoard: couldn't save run \(run.id): \(error)")
+        }
+    }
+
+    private func loadRuns() {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let folders = (try? FileManager.default.contentsOfDirectory(at: workspace.files.runsFolder, includingPropertiesForKeys: nil)) ?? []
+        runs = folders.compactMap { folder in
+            (try? Data(contentsOf: folder.appendingPathComponent("state.json"))).flatMap { try? decoder.decode(RunState.self, from: $0) }
+        }.sorted { $0.createdAt < $1.createdAt }
+        for run in activeRuns {
+            guard let workflow = workspace.workflow(run.workflowID) else { continue }
+            for (nodeID, state) in run.nodes.sorted(by: { $0.key < $1.key }) {
+                switch (state.status, workflow.node(nodeID)?.kind) {
+                case (.running, .agent?):
+                    if let tileID = state.tileID { resumeAfterRelaunch.insert(tileID) }
+                case (.running, .check?), (.running, .git?), (.running, .workflow?):
+                    restartAfterRelaunch.append((run.id, nodeID))
+                case (.queued, _):
+                    queue.append((run.id, nodeID))
+                default:
+                    break
+                }
+            }
+        }
+    }
+}

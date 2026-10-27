@@ -84,7 +84,7 @@ extension BoardController {
         for tile in members where tile.teamColor != color { tile.teamColor = color }
     }
 
-    private func nextTeamColor() -> Int {
+    func nextTeamColor() -> Int {
         let used = Set(teams.map(\.colorIndex))
         return (0..<Theme.teamColorCount).first { !used.contains($0) } ?? teams.count
     }

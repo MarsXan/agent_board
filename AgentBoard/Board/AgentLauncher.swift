@@ -80,6 +80,7 @@ enum AgentLauncher {
         env["AGENTBOARD_CONSOLE"] = console
         env["AGENTBOARD_TILE_NAME"] = name
         env["AGENTBOARD_EVENTS"] = HookBridge.shared.eventsPath
+        env["AGENTBOARD_RESULTS"] = HookBridge.shared.resultsPath
         return env.map { "\($0.key)=\($0.value)" }
     }
 
@@ -88,6 +89,15 @@ enum AgentLauncher {
         var sessionID: UUID
         var systemPrompt: String? = nil
         var permissionMode: String? = nil
+        var model: String? = nil
+        var effort: String? = nil
+        /// `--agents` JSON and the `--agent` to run as: the role becomes the session's own system prompt,
+        /// and Claude Code enforces its tool list.
+        var agentsJSON: String? = nil
+        var agentName: String? = nil
+        var pluginDirs: [String] = []
+        /// Folders outside the working directory the session may read, such as the run's task files.
+        var addDirs: [String] = []
     }
 
     /// Runs the agent (a Claude console under its own session ID, resumed if it already has a transcript),
@@ -101,6 +111,11 @@ enum AgentLauncher {
             let id = spec.sessionID.uuidString.lowercased()
             arguments += [hasTranscript(sessionID: id) ? "--resume" : "--session-id", id,
                           "--settings", HookBridge.shared.settingsPath]
+            if let agents = spec.agentsJSON, let agent = spec.agentName { arguments += ["--agents", agents, "--agent", agent] }
+            if let model = spec.model { arguments += ["--model", model] }
+            if let effort = spec.effort { arguments += ["--effort", effort] }
+            for directory in spec.pluginDirs { arguments += ["--plugin-dir", directory] }
+            for directory in spec.addDirs { arguments += ["--add-dir", directory] }
             if let prompt = spec.systemPrompt, !prompt.isEmpty { arguments += ["--append-system-prompt", prompt] }
             if let mode = spec.permissionMode { arguments += ["--permission-mode", mode] }
         }

@@ -1,0 +1,152 @@
+import Foundation
+
+enum RunStatus: String, Codable {
+    case running, waiting, done, failed, cancelled
+
+    var isFinished: Bool { self == .done || self == .failed || self == .cancelled }
+}
+
+enum NodeStatus: String, Codable {
+    case idle, queued, running, done
+}
+
+/// How a person answers a run that is waiting.
+enum HumanAnswer: String, Codable, CaseIterable {
+    /// At a gate: approve. At a stop: carry on as if the step succeeded.
+    case approved
+    /// At a gate: reject. At a stop: cancel the run.
+    case rejected
+    /// At a gate: send back with a note. At a stop: retry the step with the note.
+    case sentBack = "sent-back"
+}
+
+struct Finding: Codable, Equatable {
+    var severity: String?
+    var file: String?
+    var line: Int?
+    var rule: String?
+    var evidence: String?
+    var suggestion: String?
+    var confidence: Int?
+
+    var oneLine: String {
+        var place = file ?? ""
+        if let line, !place.isEmpty { place += ":\(line)" }
+        let parts = [severity.map { "[\($0)]" }, place.isEmpty ? nil : place, evidence, suggestion.map { "→ \($0)" }]
+        return parts.compactMap { $0 }.joined(separator: " ")
+    }
+}
+
+/// An item a step proposed, such as the planner's backlog.
+struct ProposedItem: Codable, Equatable {
+    var kind: ItemKind
+    var title: String
+    var body: String
+    var priority: ItemPriority
+    var components: [String]
+}
+
+/// What one step produced.
+struct StepRecord: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var node: String
+    var round: Int
+    var verdict: String
+    var summary = ""
+    var findings: [Finding] = []
+    var artifacts: [String] = []
+    /// A check's or git action's output, or a person's note.
+    var output: String?
+    var startedAt: Date?
+    var finishedAt = Date()
+}
+
+struct NodeRunState: Codable, Equatable {
+    var status: NodeStatus = .idle
+    /// How many times the node has started in this run.
+    var round = 0
+    var verdict: String?
+    /// The console an agent step uses; kept so `session: resume` can come back to it.
+    var tileID: UUID?
+    var feedback: String?
+    var startedAt: Date?
+    var nudged = false
+    var childRuns: [String] = []
+}
+
+/// Why a run is waiting for a person.
+struct WaitReason: Codable, Equatable {
+    var node: String
+    var message: String
+    /// A human node in the workflow (approve, reject, send back) rather than a step that stopped.
+    var isGate: Bool
+    /// Findings or output that led here.
+    var detail: String?
+}
+
+struct LedgerEntry: Codable, Equatable {
+    var at = Date()
+    var node: String?
+    var text: String
+}
+
+/// One item going through one workflow. Saved to `.agentboard/runs/<id>/state.json`.
+struct RunState: Codable, Equatable, Identifiable {
+    var id: String
+    var itemID: String
+    var workflowID: String
+    var status: RunStatus = .running
+    var waiting: WaitReason?
+    var branch: String
+    /// Repository root → this run's worktree in it.
+    var worktrees: [String: String] = [:]
+    var nodes: [String: NodeRunState] = [:]
+    var edgeCounts: [String: Int] = [:]
+    /// Join → (source → verdict) for the round in progress.
+    var arrivals: [String: [String: String]] = [:]
+    var records: [StepRecord] = []
+    var ledger: [LedgerEntry] = []
+    var createdAt = Date()
+    var updatedAt = Date()
+    var pullRequestURL: String?
+    var parentRun: String?
+    /// The board team that holds this run's consoles.
+    var teamID: UUID?
+    /// A person approved merging files under human-review-paths.
+    var mergeApproved = false
+
+    func node(_ id: String) -> NodeRunState { nodes[id] ?? NodeRunState() }
+
+    func latestRecord(_ node: String) -> StepRecord? { records.last { $0.node == node } }
+
+    var activeNodes: [String] {
+        nodes.filter { $0.value.status == .running || $0.value.status == .queued }.map(\.key).sorted()
+    }
+
+    mutating func log(_ text: String, node: String? = nil) {
+        ledger.append(LedgerEntry(node: node, text: text))
+        updatedAt = Date()
+    }
+
+    static func newID(for item: WorkItem, date: Date = Date()) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        return "\(formatter.string(from: date))-\(Slug.make(item.title, limit: 24))"
+    }
+
+    static func branchName(for item: WorkItem, runID: String) -> String {
+        // The run ID starts with yyyyMMdd-HHmmss; the time keeps branches for the same title apart.
+        "ab/\(item.kind.rawValue)/\(Slug.make(item.title, limit: 32))-\(runID.prefix(15).suffix(6))"
+    }
+}
+
+/// What the engine needs done next. The app performs these; tests and the dry run simulate them.
+enum RunEffect: Equatable {
+    case startAgent(node: String, round: Int)
+    case runCheck(node: String)
+    case runGit(node: String, action: GitAction)
+    case startChildren(node: String)
+    case waitForPerson(node: String)
+    case finished(RunStatus)
+}

@@ -62,7 +62,7 @@ components:
     kind: devops
     path: ../hokm_backend/deploy
     stack: Docker Compose, GitHub Actions, Nginx
-defaults: { model: sonnet, effort: medium, permission: acceptEdits }
+defaults: { model: sonnet, effort: medium, permission: auto }
 merge: pull-request          # pull-request | local-merge
 main: main
 concurrency: 6               # consoles running at once
@@ -430,7 +430,7 @@ The Mission Map gains a runs layer: orchestrator → runs → steps → consoles
 - **Read-only roles.** A read-only role gets a read-only tool list, which Claude Code enforces.
 - **Permission modes.**
   - Each role has its own.
-  - Builders default to `acceptEdits`.
+  - Consoles default to `auto`, so routine commands don't stop for approval.
   - `bypassPermissions` needs an explicit choice for that role and shows in red.
 - **Limits.** A project-wide cap on consoles, and a timeout for every step.
 - **Auditing.** Every action, verdict and gate answer goes into the run's ledger.

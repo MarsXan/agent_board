@@ -33,6 +33,9 @@ final class TileView: FlippedView {
     let kind: AgentKind
     let cwd: String
     let worktreeOf: String?
+    /// The workflow run and step this console works for, if any.
+    let runID: String?
+    let nodeID: String?
     private(set) var name: String
     private(set) var sessionID: UUID
     var role: String?
@@ -53,13 +56,18 @@ final class TileView: FlippedView {
     private let grip = TileResizeGrip()
     private var terminalTitle = ""
     /// Bumped on every launch; hook events from an earlier launch are ignored.
-    private var generation = 0
+    private(set) var generation = 0
+
+    /// Identifies this launch in hook reports: "<tile id>/<generation>".
+    var consoleTag: String { "\(id.uuidString)/\(generation)" }
 
     init(record: TileRecord) {
         id = record.id
         kind = record.kind ?? .claude
         cwd = record.cwd
         worktreeOf = record.worktreeOf
+        runID = record.runID
+        nodeID = record.nodeID
         name = record.name
         sessionID = record.sessionID
         role = record.role
@@ -89,6 +97,8 @@ final class TileView: FlippedView {
         record.teamID = teamID
         record.role = role
         record.worktreeOf = worktreeOf
+        record.runID = runID
+        record.nodeID = nodeID
         return record
     }
 
@@ -129,7 +139,7 @@ final class TileView: FlippedView {
         let spec = delegate?.launchSpec(for: self) ?? AgentLauncher.LaunchSpec(kind: kind, sessionID: sessionID)
         terminal.startProcess(executable: AgentLauncher.shell,
                               args: ["-c", AgentLauncher.launchScript(spec)],
-                              environment: AgentLauncher.environment(console: "\(id.uuidString)/\(generation)", name: name),
+                              environment: AgentLauncher.environment(console: consoleTag, name: name),
                               currentDirectory: cwd)
         task = ""
         activity = ""
@@ -299,6 +309,11 @@ final class TileView: FlippedView {
         }
         if !current.isEmpty { pieces.append(current) }
         return pieces
+    }
+
+    /// Presses Return in the console.
+    func sendReturn() {
+        terminal.send(txt: "\r")
     }
 
     /// Interrupts a working Claude console with Esc.
