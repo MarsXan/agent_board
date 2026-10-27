@@ -258,9 +258,10 @@ final class RunCoordinator: ObservableObject {
         let earlier = current.records.suffix(12).map { record in
             "\(workflow.node(record.node).map(machine.title) ?? record.node) (\(record.verdict)\(record.round > 1 ? ", round \(record.round)" : "")): \(record.summary)"
         }
+        let backlog = workspace.items.filter { $0.parent == item.id }.map { "\($0.kind.rawValue): \($0.title)" }
         let context = StepPrompt.Context(project: workspace.config, item: item, workflow: workflow, node: node,
                                          role: workspace.role(node.role), run: current, stepTitle: stepTitle,
-                                         workdir: workdir, earlier: earlier)
+                                         workdir: workdir, earlier: earlier, backlog: backlog)
         let file = taskFile(runID, nodeID, round: state.round)
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)

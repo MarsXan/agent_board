@@ -27,6 +27,8 @@ final class BoardController: NSObject, ObservableObject {
     @Published var mode = AppMode.board
     /// An agent to open in the Agents view, set by "Edit agent" in the workflow editor.
     @Published var focusRole: String?
+    /// An idea to open the designer with, set by `/idea`.
+    @Published var designerIdea: String?
     @Published private(set) var toast: Toast?
     @Published var commandText = ""
     /// Bumped to move keyboard focus to the command bar.

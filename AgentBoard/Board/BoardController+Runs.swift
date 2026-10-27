@@ -99,6 +99,13 @@ extension BoardController {
         guard let first = parts.first else { return false }
         let command = first.dropFirst().lowercased()
         let rest = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        if command == "idea" {
+            withWorkspace { [weak self] _ in
+                self?.designerIdea = rest
+                self?.mode = .items
+            }
+            return true
+        }
         if let kind = ItemKind(rawValue: command) {
             startWork(kind, rest)
             return true

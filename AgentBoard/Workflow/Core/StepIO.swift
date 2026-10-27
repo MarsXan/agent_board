@@ -85,6 +85,8 @@ enum StepPrompt {
         var workdir: String
         /// Earlier steps, as "title (verdict): summary".
         var earlier: [String]
+        /// Backlog items this item already has, as "kind: title".
+        var backlog: [String] = []
     }
 
     static func task(_ context: Context) -> String {
@@ -119,6 +121,13 @@ enum StepPrompt {
             lines.append("## Earlier steps")
             lines.append("")
             lines += context.earlier.map { "- \($0)" }
+        }
+        if !context.backlog.isEmpty {
+            lines.append("")
+            lines.append("## Backlog so far")
+            lines.append("")
+            lines.append("These items already exist. Refine the plan around them and propose only what's missing.")
+            lines += context.backlog.map { "- \($0)" }
         }
         if let feedback = state.feedback, !feedback.isEmpty {
             lines.append("")

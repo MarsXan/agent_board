@@ -140,4 +140,28 @@ final class ProjectWorkspace: ObservableObject {
         try files.save(config)
         self.config = config
     }
+
+    /// Writes a design into the project: its components and defaults (keeping packs and the merge policy),
+    /// its agents and workflows, and an idea item with the proposed backlog under it.
+    @discardableResult
+    func apply(_ proposal: DesignProposal, idea: String) throws -> WorkItem {
+        var merged = config
+        merged.name = proposal.config.name
+        merged.idea = proposal.config.idea.isEmpty ? idea : proposal.config.idea
+        let proposed = Set(proposal.config.components.map(\.id))
+        merged.components = proposal.config.components + config.components.filter { !proposed.contains($0.id) }
+        merged.defaults.model = proposal.config.defaults.model ?? merged.defaults.model
+        merged.defaults.effort = proposal.config.defaults.effort ?? merged.defaults.effort
+        merged.humanReviewPaths = Array(Set(config.humanReviewPaths + proposal.config.humanReviewPaths)).sorted()
+        try save(merged)
+        for role in proposal.roles { try save(role) }
+        for workflow in proposal.workflows { try save(workflow) }
+        let firstLine = idea.components(separatedBy: .newlines).first ?? idea
+        let item = try addItem(kind: .idea, title: String((firstLine.isEmpty ? merged.name : firstLine).prefix(80)), body: idea)
+        for entry in proposal.backlog {
+            try addItem(kind: entry.kind, title: entry.title, body: entry.body, priority: entry.priority,
+                        components: entry.components, parent: item.id)
+        }
+        return item
+    }
 }

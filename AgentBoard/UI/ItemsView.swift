@@ -56,8 +56,15 @@ struct ItemsView: View {
             NewItemSheet(kind: kind, workspace: workspace, board: board) { selected = $0 }
         }
         .sheet(isPresented: $designing) {
-            DesignerSheet(workspace: workspace, board: board)
+            DesignerSheet(workspace: workspace, board: board, idea: board.designerIdea ?? "")
         }
+        .onAppear(perform: openDesignerIfAsked)
+        .onChange(of: board.designerIdea) { _, _ in openDesignerIfAsked() }
+    }
+
+    private func openDesignerIfAsked() {
+        guard board.designerIdea != nil else { return }
+        designing = true
     }
 
     private var header: some View {

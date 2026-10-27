@@ -18,6 +18,11 @@ enum ProcessRunner {
         process.arguments = arguments
         if let directory { process.currentDirectoryURL = URL(fileURLWithPath: directory) }
         if let environment { process.environment = environment }
+        return run(process, timeout: timeout)
+    }
+
+    /// Runs a process the caller set up (and may `terminate()` from elsewhere to cancel).
+    static func run(_ process: Process, timeout: TimeInterval) -> CommandOutput {
         let output = Pipe()
         let errors = Pipe()
         process.standardOutput = output
