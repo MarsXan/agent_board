@@ -1,0 +1,14 @@
+# usage: cd <folder> && expect <repo>/scripts/dev/trust.exp
+# Starts claude in the current folder and accepts its "trust this folder" prompt, which defaults to No,
+# so consoles that AgentBoard starts there later don't stop on it.
+set timeout 40
+spawn claude
+expect {
+  -re "Enter.{0,12}to.{0,12}confirm" { sleep 0.5; send "\033\[B"; sleep 0.5; send "\r" }
+  timeout { puts "TIMEOUT waiting for trust dialog"; exit 1 }
+}
+sleep 4
+send "\x03"
+sleep 0.5
+send "\x03"
+expect eof
