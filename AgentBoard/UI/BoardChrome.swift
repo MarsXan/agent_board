@@ -1,0 +1,429 @@
+import SwiftUI
+
+struct ContentView: View {
+    @ObservedObject private var board = BoardController.shared
+
+    var body: some View {
+        ZStack {
+            BoardCanvas(board: board)
+                .ignoresSafeArea()
+            if board.tileCount == 0 {
+                EmptyBoardHint(board: board)
+            }
+            if board.showMap {
+                MissionMapView(board: board, orchestrator: board.orchestrator)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 16)
+                    .padding(.bottom, 132)
+            }
+            VStack(spacing: 10) {
+                Spacer()
+                if let toast = board.toast {
+                    Text(toast.text)
+                        .font(.system(size: 12))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(.regularMaterial, in: Capsule())
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
+                PlanCard(orchestrator: board.orchestrator, board: board)
+                ChipBar(board: board)
+                CommandBar(board: board, voice: board.voice, orchestrator: board.orchestrator)
+            }
+            .padding(.bottom, 16)
+            VStack {
+                Spacer()
+                HStack {
+                    Spacer()
+                    ZoomControls(board: board)
+                }
+            }
+            .padding(16)
+        }
+        .animation(.easeOut(duration: 0.15), value: board.toast)
+        .frame(minWidth: 960, minHeight: 620)
+        .preferredColorScheme(.dark)
+    }
+}
+
+/// The row of actions above the command bar, in the spirit of the reel's chips.
+struct ChipBar: View {
+    @ObservedObject var board: BoardController
+
+    var body: some View {
+        // Icons only when the window is too narrow for the labels.
+        ViewThatFits(in: .horizontal) {
+            chips(showSummary: true).labelStyle(.titleAndIcon)
+            chips(showSummary: false).labelStyle(.iconOnly)
+        }
+    }
+
+    private func chips(showSummary: Bool) -> some View {
+        HStack(spacing: 6) {
+            Button(action: board.chooseProject) {
+                Label(board.projectName, systemImage: "folder")
+            }
+            .help("New consoles start in \(board.projectDisplayPath) (⌘O to change)")
+            divider
+            Button(action: board.newConsole) {
+                Label("New console", systemImage: "plus")
+            }
+            .help("New \(board.defaultKind.title) console (⌘T)")
+            Button { board.spawn(4) } label: {
+                Label("Spawn 4", systemImage: "square.grid.2x2")
+            }
+            .help("Spawn 4 consoles (⇧⌘T)")
+            Button(action: board.groupSelection) {
+                Label("Group", systemImage: "rectangle.3.group")
+            }
+            .help("Make a team from the selected consoles (⌘G). Shift-click to select several.")
+            .disabled(board.selectionCount == 0)
+            Menu {
+                ForEach(BoardController.presets) { preset in
+                    Button {
+                        board.spawnPreset(preset)
+                    } label: {
+                        Text(preset.title)
+                        Text(preset.detail)
+                    }
+                }
+            } label: {
+                Label("Presets", systemImage: "square.stack.3d.up")
+            }
+            .menuStyle(.button)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityLabel("Presets")
+            Button(action: board.pauseAll) {
+                Label("Pause all", systemImage: "pause")
+            }
+            .help("Interrupt every working Claude console (⌥⌘P)")
+            Button(action: board.resumeAll) {
+                Label("Resume all", systemImage: "play")
+            }
+            .help("Tell paused consoles to continue (⌥⌘R)")
+            Button { board.showMap.toggle() } label: {
+                Label("Map", systemImage: "point.3.connected.trianglepath.dotted")
+            }
+            .help("Mission map (⇧⌘M)")
+            Button(action: board.tidy) {
+                Label("Tidy", systemImage: "rectangle.grid.2x2")
+            }
+            .help("Arrange teams and consoles in grids (⌥⌘L)")
+            .disabled(board.tileCount == 0)
+            ClearMenu(board: board)
+            SettingsMenu(board: board)
+            if showSummary {
+                divider
+                Text(summary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 4)
+            }
+        }
+        .buttonStyle(ChipButtonStyle())
+        .padding(8)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.08)))
+        .shadow(color: .black.opacity(0.4), radius: 14, y: 4)
+    }
+
+    private var summary: String {
+        _ = board.revision
+        var parts = ["\(board.tileCount) console\(board.tileCount == 1 ? "" : "s")"]
+        if board.workingCount > 0 { parts.append("\(board.workingCount) working") }
+        if board.needsYouCount > 0 { parts.append("\(board.needsYouCount) need\(board.needsYouCount == 1 ? "s" : "") you") }
+        return parts.joined(separator: " · ")
+    }
+
+    private var divider: some View {
+        Rectangle().fill(Color.white.opacity(0.12)).frame(width: 1, height: 18).padding(.horizontal, 2)
+    }
+}
+
+/// Closing consoles in bulk. Anything that stops a running agent asks first.
+struct ClearMenu: View {
+    @ObservedObject var board: BoardController
+
+    var body: some View {
+        let _ = board.revision
+        Menu {
+            Button("Close Selected (\(board.selectionCount))…", action: board.closeSelected)
+                .disabled(board.selectionCount == 0)
+            Button("Close Exited (\(board.exitedTiles.count))", action: board.closeExited)
+                .disabled(board.exitedTiles.isEmpty)
+            Button("Close Idle and Done (\(board.finishedTiles.count))…", action: board.closeFinished)
+                .disabled(board.finishedTiles.isEmpty)
+            if !board.teams.isEmpty {
+                Divider()
+                Menu("Close Team") {
+                    ForEach(board.teams) { team in
+                        Button("\(team.name) (\(board.members(of: team.id).count))…") { board.closeTeam(team.id) }
+                    }
+                }
+                Button("Ungroup All Teams", action: board.ungroupAll)
+            }
+            Divider()
+            Button("Clear Board…", role: .destructive, action: board.clearBoard)
+                .disabled(board.tileCount == 0)
+        } label: {
+            Label("Clear", systemImage: "trash")
+        }
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Close consoles in bulk")
+        .accessibilityLabel("Clear")
+    }
+}
+
+struct SettingsMenu: View {
+    @ObservedObject var board: BoardController
+
+    var body: some View {
+        Menu {
+            Picker("New consoles run", selection: $board.defaultKind) {
+                ForEach(AgentKind.allCases) { kind in
+                    Text(kind.title).tag(kind)
+                }
+            }
+            Picker("Claude permission mode", selection: $board.permissionMode) {
+                Text("Claude's default (asks first)").tag(String?.none)
+                Text("Accept edits").tag(String?.some("acceptEdits"))
+                Text("Auto mode").tag(String?.some("auto"))
+                Text("Plan only").tag(String?.some("plan"))
+                Text("Bypass permissions (no checks)").tag(String?.some("bypassPermissions"))
+            }
+            Toggle("Own git worktree for each new console", isOn: $board.useWorktrees)
+            Divider()
+            Text("These apply to consoles started from now on")
+        } label: {
+            Image(systemName: "gearshape")
+        }
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Settings for new consoles")
+        .accessibilityLabel("Settings")
+    }
+}
+
+/// "Hold space to speak · @ to direct": @team or @agent sends straight to them; anything else goes to
+/// the orchestrator.
+struct CommandBar: View {
+    @ObservedObject var board: BoardController
+    @ObservedObject var voice: VoiceInput
+    @ObservedObject var orchestrator: Orchestrator
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !suggestions.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(suggestions.prefix(8), id: \.self) { name in
+                        Button("@" + name) { complete(name) }
+                            .buttonStyle(ChipButtonStyle())
+                    }
+                    Text("Tab to complete")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            HStack(spacing: 10) {
+                Group {
+                    if orchestrator.isPlanning {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "sparkles").foregroundStyle(Color(nsColor: Theme.accent))
+                    }
+                }
+                .frame(width: 18)
+                TextField(placeholder, text: $board.commandText)
+                    .accessibilityLabel("Command")
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13))
+                    .focused($focused)
+                    .onSubmit { board.submitCommand() }
+                    .onKeyPress(.tab) {
+                        guard let first = suggestions.first else { return .ignored }
+                        complete(first)
+                        return .handled
+                    }
+                if orchestrator.isPlanning {
+                    Button("Cancel planning") { orchestrator.cancel() }
+                        .buttonStyle(.borderless)
+                        .font(.system(size: 11))
+                }
+                Button(action: voice.toggle) {
+                    Image(systemName: voice.isListening ? "mic.fill" : "mic")
+                        .foregroundStyle(voice.isListening ? Color(nsColor: Theme.accent) : Color.secondary)
+                }
+                .buttonStyle(.borderless)
+                .help("Dictate, or hold Space while the command bar is empty")
+                .accessibilityLabel(voice.isListening ? "Stop dictating" : "Dictate")
+                Button(action: board.submitCommand) {
+                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 18))
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Send")
+                .disabled(board.commandText.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(width: 700)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(voice.isListening ? Color(nsColor: Theme.accent) : Color.white.opacity(0.1),
+                              lineWidth: voice.isListening ? 1.5 : 1))
+        }
+        .onChange(of: focused) { _, isFocused in board.commandBarFocused = isFocused }
+        .onChange(of: board.commandFocusRequest) { _, _ in focused = true }
+    }
+
+    private var placeholder: String {
+        if voice.isListening { return "Listening… release Space when you're done" }
+        if orchestrator.isPlanning { return "The orchestrator is planning…" }
+        return "Hold space to speak · @ to direct · or describe what to build"
+    }
+
+    /// The partial name after a trailing @, while the text is still only mentions.
+    private var mentionPrefix: String? {
+        let text = board.commandText
+        guard text.range(of: #"^(@\S+\s+)*@\S*$"#, options: .regularExpression) != nil,
+              let at = text.lastIndex(of: "@") else { return nil }
+        return String(text[text.index(after: at)...])
+    }
+
+    private var suggestions: [String] {
+        guard let prefix = mentionPrefix else { return [] }
+        _ = board.revision
+        return board.mentionSuggestions(prefix: prefix)
+    }
+
+    private func complete(_ name: String) {
+        let text = board.commandText
+        guard let at = text.lastIndex(of: "@") else { return }
+        board.commandText = String(text[..<at]) + "@" + name + " "
+    }
+}
+
+/// The orchestrator's plan, waiting for the user to send or discard it.
+struct PlanCard: View {
+    @ObservedObject var orchestrator: Orchestrator
+    let board: BoardController
+
+    var body: some View {
+        if let plan = orchestrator.plan {
+            let ready = plan.assignments.filter { $0.tileID != nil }.count
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Image(systemName: "sparkles").foregroundStyle(Color(nsColor: Theme.accent))
+                    Text("Orchestrator plan").font(.headline)
+                    Spacer()
+                    Text(plan.request).lineLimit(1).foregroundStyle(.secondary).font(.system(size: 11)).frame(maxWidth: 320, alignment: .trailing)
+                }
+                if !plan.summary.isEmpty {
+                    Text(plan.summary).foregroundStyle(.secondary).font(.system(size: 12))
+                }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(plan.assignments) { assignment in
+                            HStack(alignment: .top, spacing: 10) {
+                                Text("@" + assignment.agent)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(assignment.tileID == nil ? Color.red : Color(nsColor: Theme.accent))
+                                    .frame(width: 80, alignment: .leading)
+                                Text(assignment.task)
+                                    .font(.system(size: 12))
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                }
+                .frame(maxHeight: 240)
+                HStack {
+                    if ready < plan.assignments.count {
+                        Text("Names in red aren't on the board and will be skipped")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Discard") { orchestrator.plan = nil }
+                    Button("Send \(ready) Task\(ready == 1 ? "" : "s")") { orchestrator.send(plan, board: board) }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(ready == 0)
+                }
+            }
+            .padding(16)
+            .frame(width: 700)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color(nsColor: Theme.accent).opacity(0.5)))
+        }
+    }
+}
+
+struct ZoomControls: View {
+    @ObservedObject var board: BoardController
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button(action: board.zoomOut) { Image(systemName: "minus") }
+                .help("Zoom out (⌘-)")
+                .accessibilityLabel("Zoom out")
+            Button(action: board.zoomToActualSize) {
+                Text("\(board.zoomPercent)%").monospacedDigit().frame(minWidth: 36)
+            }
+            .help("Actual size (⌘0)")
+            Button(action: board.zoomIn) { Image(systemName: "plus") }
+                .help("Zoom in (⌘=)")
+                .accessibilityLabel("Zoom in")
+            Button(action: board.zoomToFitAll) { Image(systemName: "arrow.up.left.and.arrow.down.right") }
+                .help("Zoom to fit (⌘9)")
+                .accessibilityLabel("Zoom to fit")
+                .disabled(board.tileCount == 0)
+        }
+        .buttonStyle(ChipButtonStyle())
+        .padding(6)
+        .background(.regularMaterial, in: Capsule())
+    }
+}
+
+struct ChipButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: .medium))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Capsule().fill(Color.white.opacity(configuration.isPressed ? 0.16 : 0.06)))
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.14)))
+            .contentShape(Capsule())
+            .opacity(isEnabled ? 1 : 0.4)
+    }
+}
+
+struct EmptyBoardHint: View {
+    @ObservedObject var board: BoardController
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "rectangle.3.group")
+                .font(.system(size: 34, weight: .light))
+                .foregroundStyle(.secondary)
+            Text("Your board is empty")
+                .font(.title3.weight(.semibold))
+            Text("New consoles start in \(board.projectDisplayPath)")
+                .foregroundStyle(.secondary)
+            HStack {
+                Button("Choose Folder…", action: board.chooseProject)
+                Button("Feature Squad") { board.spawnPreset(BoardController.presets[0]) }
+                Button("New Console", action: board.newConsole)
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(.top, 6)
+        }
+        .padding(28)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+    }
+}

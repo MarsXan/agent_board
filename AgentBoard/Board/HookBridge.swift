@@ -1,0 +1,138 @@
+import Foundation
+
+struct HookEvent {
+    let tileID: UUID
+    /// Which launch of the tile sent it, so a restarted console ignores its previous process.
+    let generation: Int
+    let name: String
+    let detail: String
+}
+
+/// Carries Claude Code hook events from the consoles back to the app. Claude consoles start with
+/// `--settings settings.json`, whose hooks run `report.sh`; it appends one line per event to a log
+/// that this process watches.
+final class HookBridge {
+    static let shared = HookBridge()
+
+    let reporterPath: String
+    let settingsPath: String
+    let eventsPath: String
+    var onEvent: ((HookEvent) -> Void)?
+
+    private var handle: FileHandle?
+    private var source: DispatchSourceFileSystemObject?
+    private var poll: DispatchSourceTimer?
+    private var pending = Data()
+
+    /// (Claude Code hook, event name the app sees, payload field to pass along, needs a tool matcher)
+    private static let hooks: [(hook: String, event: String, field: String?, matcher: Bool)] = [
+        ("SessionStart", "session_start", "session_id", false),
+        ("UserPromptSubmit", "prompt", "prompt", false),
+        ("PreToolUse", "tool", "tool_name", true),
+        ("PostToolUse", "tool_done", nil, true),
+        ("Notification", "notification", "message", false),
+        ("Stop", "stop", "last_assistant_message", false),
+        ("SessionEnd", "session_end", "reason", false),
+    ]
+
+    // Prints nothing: stdout from SessionStart and UserPromptSubmit hooks is added to Claude's context.
+    private static let reporterScript = """
+    #!/bin/sh
+    # Written by AgentBoard. Hooks in AgentBoard's Claude consoles run:  report.sh <event> [json field]
+    # It appends "<console>\\t<event>\\t<field value>" to the app's event log.
+    payload=$(cat)
+    [ -n "$AGENTBOARD_EVENTS" ] && [ -n "$AGENTBOARD_CONSOLE" ] || exit 0
+    detail=""
+    if [ -n "$2" ]; then
+      detail=$(printf '%s' "$payload" | /usr/bin/plutil -extract "$2" raw -o - - 2>/dev/null | tr '\\t\\r\\n' '   ' | cut -c1-400)
+    fi
+    printf '%s\\t%s\\t%s\\n' "$AGENTBOARD_CONSOLE" "$1" "$detail" >> "$AGENTBOARD_EVENTS" 2>/dev/null
+    exit 0
+
+    """
+
+    private init() {
+        let support = BoardStore.supportDirectory
+        reporterPath = support.appendingPathComponent("hooks/report.sh").path
+        settingsPath = support.appendingPathComponent("hooks/settings.json").path
+        eventsPath = support.appendingPathComponent("run/events-\(getpid()).log").path
+    }
+
+    func start() {
+        do {
+            try install()
+        } catch {
+            NSLog("AgentBoard: could not install hooks: \(error)")
+        }
+        watch()
+    }
+
+    func stop() {
+        source?.cancel()
+        poll?.cancel()
+        try? FileManager.default.removeItem(atPath: eventsPath)
+    }
+
+    private func install() throws {
+        let fileManager = FileManager.default
+        let hooksDirectory = (reporterPath as NSString).deletingLastPathComponent
+        let runDirectory = (eventsPath as NSString).deletingLastPathComponent
+        try fileManager.createDirectory(atPath: hooksDirectory, withIntermediateDirectories: true)
+        try fileManager.createDirectory(atPath: runDirectory, withIntermediateDirectories: true)
+        // Logs from earlier runs whose app process is gone.
+        for file in (try? fileManager.contentsOfDirectory(atPath: runDirectory)) ?? [] {
+            guard file.hasPrefix("events-"), let pid = Int32(file.dropFirst(7).dropLast(4)), kill(pid, 0) != 0 else { continue }
+            try? fileManager.removeItem(atPath: runDirectory + "/" + file)
+        }
+
+        try Self.reporterScript.write(toFile: reporterPath, atomically: true, encoding: .utf8)
+        try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: reporterPath)
+
+        var hooks: [String: Any] = [:]
+        for hook in Self.hooks {
+            var command = "\(AgentLauncher.quoted(reporterPath)) \(hook.event)"
+            if let field = hook.field { command += " \(field)" }
+            var entry: [String: Any] = ["hooks": [["type": "command", "command": command]]]
+            if hook.matcher { entry["matcher"] = "*" }
+            hooks[hook.hook] = [entry]
+        }
+        let settings = try JSONSerialization.data(withJSONObject: ["hooks": hooks], options: [.prettyPrinted, .sortedKeys])
+        try settings.write(to: URL(fileURLWithPath: settingsPath), options: .atomic)
+        fileManager.createFile(atPath: eventsPath, contents: nil)
+    }
+
+    private func watch() {
+        guard let handle = FileHandle(forReadingAtPath: eventsPath) else { return }
+        self.handle = handle
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: handle.fileDescriptor,
+                                                               eventMask: [.extend, .write], queue: .main)
+        source.setEventHandler { [weak self] in self?.readNewLines() }
+        source.resume()
+        self.source = source
+        // A slow poll as well, in case a write slips past the file source.
+        let poll = DispatchSource.makeTimerSource(queue: .main)
+        poll.schedule(deadline: .now() + 1, repeating: 1)
+        poll.setEventHandler { [weak self] in self?.readNewLines() }
+        poll.resume()
+        self.poll = poll
+    }
+
+    private func readNewLines() {
+        guard let handle, let data = try? handle.readToEnd(), !data.isEmpty else { return }
+        pending.append(data)
+        while let newline = pending.firstIndex(of: 0x0A) {
+            let line = String(decoding: pending[pending.startIndex..<newline], as: UTF8.self)
+            pending.removeSubrange(pending.startIndex...newline)
+            if let event = Self.parse(line) { onEvent?(event) }
+        }
+    }
+
+    static func parse(_ line: String) -> HookEvent? {
+        let fields = line.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
+        guard fields.count >= 2 else { return nil }
+        let console = fields[0].split(separator: "/")
+        guard console.count == 2, let id = UUID(uuidString: String(console[0])), let generation = Int(console[1]) else { return nil }
+        let detail = fields.count > 2 ? String(fields[2]).trimmingCharacters(in: .whitespaces) : ""
+        return HookEvent(tileID: id, generation: generation, name: String(fields[1]), detail: detail)
+    }
+}

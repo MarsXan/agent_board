@@ -1,0 +1,37 @@
+name: AgentBoard
+options:
+  bundleIdPrefix: com.marsxan
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+packages:
+  SwiftTerm:
+    url: https://github.com/migueldeicaza/SwiftTerm
+    from: 1.99.1
+targets:
+  AgentBoard:
+    type: application
+    platform: macOS
+    sources: [AgentBoard]
+    dependencies:
+      - package: SwiftTerm
+    info:
+      path: AgentBoard/Info.plist
+      properties:
+        CFBundleDisplayName: AgentBoard
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        LSApplicationCategoryType: public.app-category.developer-tools
+        NSMicrophoneUsageDescription: AgentBoard listens while you hold Space so you can speak instructions to your agents.
+        NSSpeechRecognitionUsageDescription: AgentBoard turns what you say into text for your agents.
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.marsxan.AgentBoard
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "2"
+        SWIFT_VERSION: "5.0"
+        # Consoles spawn shells and read ~/.claude, so the app runs unsandboxed.
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_HARDENED_RUNTIME: NO
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
