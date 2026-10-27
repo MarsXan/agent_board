@@ -104,8 +104,10 @@ struct AgentRole: Equatable, Codable, Identifiable {
 
     var id: String { name }
 
+    /// "ui-reviewer" reads "UI reviewer".
     var title: String {
-        let words = name.split(separator: "-").map(String.init)
+        let acronyms = ["ui": "UI", "ux": "UX", "api": "API", "qa": "QA", "ios": "iOS", "db": "DB", "ci": "CI", "prd": "PRD"]
+        let words = name.split(separator: "-").map { acronyms[String($0)] ?? String($0) }
         guard let first = words.first else { return name }
         return ([first.prefix(1).uppercased() + first.dropFirst()] + words.dropFirst()).joined(separator: " ")
     }

@@ -1,18 +1,6 @@
 import SwiftUI
 
-// Placeholders until the workflow editor, the agents view and the designer land.
-struct WorkflowsView: View {
-    @ObservedObject var workspace: ProjectWorkspace
-    let board: BoardController
-    var body: some View { Text("Workflows").foregroundStyle(.secondary) }
-}
-
-struct AgentsView: View {
-    @ObservedObject var workspace: ProjectWorkspace
-    let board: BoardController
-    var body: some View { Text("Agents").foregroundStyle(.secondary) }
-}
-
+// Placeholder until the designer lands.
 struct DesignerSheet: View {
     @ObservedObject var workspace: ProjectWorkspace
     let board: BoardController
