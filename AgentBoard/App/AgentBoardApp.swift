@@ -72,6 +72,11 @@ struct BoardCommands: Commands {
                 .keyboardShortcut(.delete, modifiers: [.command, .shift])
         }
         CommandGroup(after: .toolbar) {
+            ForEach(Array(AppMode.allCases.enumerated()), id: \.element) { index, mode in
+                Button(mode.title) { BoardController.shared.mode = mode }
+                    .keyboardShortcut(KeyEquivalent(Character(String(index + 1))))
+            }
+            Divider()
             Button("Zoom In") { BoardController.shared.zoomIn() }
                 .keyboardShortcut("=")
             Button("Zoom Out") { BoardController.shared.zoomOut() }

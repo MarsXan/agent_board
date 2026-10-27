@@ -23,6 +23,8 @@ extension BoardController {
         let color: NSColor
         let isUngrouped: Bool
         let agents: [MapAgent]
+        /// For a workflow run's team: where the run is.
+        var subtitle: String?
     }
 
     var workingCount: Int { tiles.filter { $0.status == .working }.count }
@@ -174,8 +176,12 @@ extension BoardController {
         var result: [MapTeam] = teams.compactMap { team in
             let members = members(of: team.id)
             guard !members.isEmpty else { return nil }
-            return MapTeam(id: team.id.uuidString, name: team.name, color: Theme.teamColor(team.colorIndex),
-                           isUngrouped: false, agents: members.map(agent))
+            var mapTeam = MapTeam(id: team.id.uuidString, name: team.name, color: Theme.teamColor(team.colorIndex),
+                                  isUngrouped: false, agents: members.map(agent))
+            if let run = workspace?.runs.runs.last(where: { $0.teamID == team.id }) {
+                mapTeam.subtitle = run.waiting.map { "Needs you: \($0.message)" } ?? "Run \(run.status.rawValue)"
+            }
+            return mapTeam
         }
         let loose = tiles.filter { $0.teamID == nil }
         if !loose.isEmpty {

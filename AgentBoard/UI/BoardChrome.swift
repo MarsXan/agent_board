@@ -7,14 +7,26 @@ struct ContentView: View {
         ZStack {
             BoardCanvas(board: board)
                 .ignoresSafeArea()
-            if board.tileCount == 0 {
-                EmptyBoardHint(board: board)
+            if board.mode == .board {
+                if board.tileCount == 0 {
+                    EmptyBoardHint(board: board)
+                }
+                if board.showMap {
+                    MissionMapView(board: board, orchestrator: board.orchestrator)
+                        .padding(.horizontal, 20)
+                        .padding(.top, 56)
+                        .padding(.bottom, 132)
+                }
+            } else {
+                ModePanel(board: board)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 56)
+                    .padding(.bottom, 82)
             }
-            if board.showMap {
-                MissionMapView(board: board, orchestrator: board.orchestrator)
-                    .padding(.horizontal, 20)
-                    .padding(.top, 16)
-                    .padding(.bottom, 132)
+            VStack {
+                ModeSwitcher(board: board)
+                    .padding(.top, 10)
+                Spacer()
             }
             VStack(spacing: 10) {
                 Spacer()
@@ -27,18 +39,22 @@ struct ContentView: View {
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
                 PlanCard(orchestrator: board.orchestrator, board: board)
-                ChipBar(board: board)
+                if board.mode == .board {
+                    ChipBar(board: board)
+                }
                 CommandBar(board: board, voice: board.voice, orchestrator: board.orchestrator)
             }
             .padding(.bottom, 16)
-            VStack {
-                Spacer()
-                HStack {
+            if board.mode == .board {
+                VStack {
                     Spacer()
-                    ZoomControls(board: board)
+                    HStack {
+                        Spacer()
+                        ZoomControls(board: board)
+                    }
                 }
+                .padding(16)
             }
-            .padding(16)
         }
         .animation(.easeOut(duration: 0.15), value: board.toast)
         .frame(minWidth: 960, minHeight: 620)

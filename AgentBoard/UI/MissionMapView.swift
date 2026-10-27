@@ -256,7 +256,8 @@ private struct TeamNode: View {
                 Text("\(team.agents.count)").font(.system(size: 11)).foregroundStyle(.secondary)
                 Image(systemName: "person.2").font(.system(size: 10)).foregroundStyle(.secondary)
             }
-            Text(working > 0 ? "\(working) working" : "nobody working").font(.system(size: 10)).foregroundStyle(.secondary)
+            Text(team.subtitle ?? (working > 0 ? "\(working) working" : "nobody working"))
+                .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
         }
         .padding(.horizontal, 12)
         .frame(width: MapLayout.teamWidth, height: 48)

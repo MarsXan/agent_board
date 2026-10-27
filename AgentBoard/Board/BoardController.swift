@@ -24,6 +24,7 @@ final class BoardController: NSObject, ObservableObject {
     /// Bumps whenever something the bars or the mission map show changes: statuses, tasks, names, teams.
     @Published var revision = 0
     @Published var showMap = false
+    @Published var mode = AppMode.board
     @Published private(set) var toast: Toast?
     @Published var commandText = ""
     /// Bumped to move keyboard focus to the command bar.

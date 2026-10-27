@@ -192,6 +192,7 @@ struct WorkflowMachine {
     func title(_ node: WorkflowNode) -> String {
         if let title = node.title { return title }
         if let role = node.role, let match = roles.first(where: { $0.name == role }) { return match.title }
-        return node.role.map { AgentRole(name: $0).title } ?? node.id
+        // "needs-human" reads "Needs human".
+        return AgentRole(name: node.role ?? node.id).title
     }
 }
