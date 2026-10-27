@@ -1,0 +1,214 @@
+import Foundation
+
+/// A project's `.agentboard/` folder: reading, writing and first-time setup.
+struct ProjectFiles {
+    let root: URL
+
+    var folder: URL { root.appendingPathComponent(".agentboard", isDirectory: true) }
+    var configURL: URL { folder.appendingPathComponent("project.yml") }
+    var agentsFolder: URL { folder.appendingPathComponent("agents", isDirectory: true) }
+    var workflowsFolder: URL { folder.appendingPathComponent("workflows", isDirectory: true) }
+    var itemsFolder: URL { folder.appendingPathComponent("items", isDirectory: true) }
+    var runsFolder: URL { folder.appendingPathComponent("runs", isDirectory: true) }
+
+    var exists: Bool { FileManager.default.fileExists(atPath: configURL.path) }
+
+    struct Contents {
+        var config: ProjectConfig
+        var roles: [AgentRole]
+        var workflows: [WorkflowDefinition]
+        var items: [WorkItem]
+        /// Files that couldn't be read, with the reason.
+        var problems: [String]
+    }
+
+    func load() throws -> Contents {
+        let config = try ProjectCodec.decode(String(contentsOf: configURL, encoding: .utf8))
+        var problems: [String] = []
+        func read<T>(_ folder: URL, _ extensions: Set<String>, _ decode: (String, URL) throws -> T) -> [T] {
+            files(in: folder, extensions: extensions).compactMap { url in
+                do {
+                    return try decode(String(contentsOf: url, encoding: .utf8), url)
+                } catch {
+                    problems.append("\(url.lastPathComponent): \(error.localizedDescription)")
+                    return nil
+                }
+            }
+        }
+        let roles = read(agentsFolder, ["md"]) { try RoleCodec.decode($0, fileName: $1.lastPathComponent) }
+        let workflows = read(workflowsFolder, ["yml", "yaml"]) { try WorkflowCodec.decode($0, fileName: $1.lastPathComponent) }
+        let items = read(itemsFolder, ["md"]) { try ItemCodec.decode($0, id: $1.deletingPathExtension().lastPathComponent) }
+        return Contents(config: config, roles: roles, workflows: workflows, items: items, problems: problems)
+    }
+
+    func save(_ config: ProjectConfig) throws {
+        try write(ProjectCodec.encode(config), to: configURL)
+    }
+
+    func save(_ role: AgentRole) throws {
+        try write(RoleCodec.encode(role), to: agentsFolder.appendingPathComponent("\(role.name).md"))
+    }
+
+    func save(_ workflow: WorkflowDefinition) throws {
+        try write(WorkflowCodec.encode(workflow), to: workflowsFolder.appendingPathComponent("\(workflow.id).yml"))
+    }
+
+    func save(_ item: WorkItem) throws {
+        try write(ItemCodec.encode(item), to: itemsFolder.appendingPathComponent("\(item.id).md"))
+    }
+
+    func deleteRole(_ name: String) throws {
+        try remove(agentsFolder.appendingPathComponent("\(name).md"))
+    }
+
+    func deleteWorkflow(_ id: String) throws {
+        for ext in ["yml", "yaml"] { try remove(workflowsFolder.appendingPathComponent("\(id).\(ext)")) }
+    }
+
+    func deleteItem(_ id: String) throws {
+        try remove(itemsFolder.appendingPathComponent("\(id).md"))
+    }
+
+    /// Today's date and the title's slug, unique among `existing`: "20261027-ranked-rooms".
+    static func newItemID(title: String, existing: Set<String>, date: Date = Date()) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd"
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        let base = "\(formatter.string(from: date))-\(Slug.make(title, limit: 32))"
+        var id = base
+        var number = 2
+        while existing.contains(id) {
+            id = "\(base)-\(number)"
+            number += 1
+        }
+        return id
+    }
+
+    /// Writes project.yml with the components it finds, plus the built-in agents and workflows, keeping
+    /// any file that's already there, and keeps run state out of git.
+    @discardableResult
+    func setUp(name: String) throws -> Contents {
+        let fileManager = FileManager.default
+        for folder in [agentsFolder, workflowsFolder, itemsFolder, runsFolder] {
+            try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        if !exists {
+            var config = ProjectConfig(name: name)
+            config.components = ComponentDetector.detect(in: root)
+            try save(config)
+        }
+        for role in BuiltInRoles.files {
+            try writeIfMissing(role.text, to: agentsFolder.appendingPathComponent("\(role.name).md"))
+        }
+        for workflow in BuiltInWorkflows.files {
+            try writeIfMissing(workflow.text, to: workflowsFolder.appendingPathComponent("\(workflow.id).yml"))
+        }
+        try ignoreRuns()
+        return try load()
+    }
+
+    /// Adds `.agentboard/runs/` to the project's .gitignore.
+    private func ignoreRuns() throws {
+        let gitignore = root.appendingPathComponent(".gitignore")
+        let entry = ".agentboard/runs/"
+        let current = (try? String(contentsOf: gitignore, encoding: .utf8)) ?? ""
+        guard !current.components(separatedBy: .newlines).contains(entry) else { return }
+        let lead = current.isEmpty || current.hasSuffix("\n") ? current : current + "\n"
+        try (lead + "# AgentBoard run state\n" + entry + "\n").write(to: gitignore, atomically: true, encoding: .utf8)
+    }
+
+    private func files(in folder: URL, extensions: Set<String>) -> [URL] {
+        let urls = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        return urls.filter { extensions.contains($0.pathExtension.lowercased()) }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    private func writeIfMissing(_ text: String, to url: URL) throws {
+        guard !FileManager.default.fileExists(atPath: url.path) else { return }
+        try write(text, to: url)
+    }
+
+    private func write(_ text: String, to url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try (text.hasSuffix("\n") ? text : text + "\n").write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    private func remove(_ url: URL) throws {
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        try FileManager.default.removeItem(at: url)
+    }
+}
+
+/// Finds a project's components and their check commands from the files at its root and one level down.
+enum ComponentDetector {
+    static func detect(in root: URL) -> [ProjectComponent] {
+        var found: [ProjectComponent] = []
+        if let component = component(at: root, id: "app", path: ".") { found.append(component) }
+        let children = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
+        for child in children.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            let name = child.lastPathComponent
+            guard !name.hasPrefix("."), !["node_modules", "build", "dist", "Pods", "vendor", "docs"].contains(name),
+                  (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true,
+                  let component = component(at: child, id: Slug.make(name), path: name) else { continue }
+            found.append(component)
+        }
+        // A root that only wraps components isn't a component itself.
+        if found.count > 1, found.first?.path == ".", found.first?.checks.isEmpty == true { found.removeFirst() }
+        return found
+    }
+
+    static func component(at folder: URL, id: String, path: String) -> ProjectComponent? {
+        let has = { (name: String) in FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path) }
+        let name = folder.lastPathComponent.lowercased()
+
+        if has("package.json") {
+            let manifest = (try? Data(contentsOf: folder.appendingPathComponent("package.json")))
+                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+            let scripts = manifest["scripts"] as? [String: Any] ?? [:]
+            let dependencies = (manifest["dependencies"] as? [String: Any] ?? [:])
+                .merging(manifest["devDependencies"] as? [String: Any] ?? [:]) { first, _ in first }
+            let runner = has("pnpm-lock.yaml") ? "pnpm" : has("yarn.lock") ? "yarn" : has("bun.lockb") || has("bun.lock") ? "bun" : "npm run"
+            let checks = ["test", "lint", "build"].filter { scripts[$0] != nil }
+                .map { NamedValue(name: $0, value: runner == "npm run" && $0 == "test" ? "npm test" : "\(runner) \($0)") }
+            let isBackend = ["@nestjs/core", "express", "fastify", "koa", "@hapi/hapi"].contains { dependencies[$0] != nil }
+            let isUI = ["react", "vue", "svelte", "next", "@angular/core", "solid-js"].contains { dependencies[$0] != nil }
+            let isDashboard = isUI && ["admin", "dashboard", "panel", "console"].contains { name.contains($0) }
+            let kind = has("app.json") && dependencies["react-native"] != nil ? "react-native"
+                : isBackend ? "backend" : isDashboard ? "dashboard" : isUI ? "web" : "backend"
+            let stack = [("@nestjs/core", "NestJS"), ("express", "Express"), ("fastify", "Fastify"), ("next", "Next.js"),
+                         ("react", "React"), ("vue", "Vue"), ("svelte", "Svelte"), ("vite", "Vite"), ("socket.io", "Socket.IO"),
+                         ("prisma", "Prisma"), ("typeorm", "TypeORM"), ("react-native", "React Native")]
+                .filter { dependencies[$0.0] != nil }.map(\.1)
+            return ProjectComponent(id: id, kind: kind, path: path, stack: stack.joined(separator: ", "), checks: checks)
+        }
+        if has("pubspec.yaml") {
+            return ProjectComponent(id: id, kind: "flutter", path: path, stack: "Flutter",
+                                    checks: [NamedValue(name: "test", value: "flutter test"), NamedValue(name: "lint", value: "flutter analyze")])
+        }
+        if has("build.gradle.kts") || has("build.gradle") {
+            let android = has("app/src/main/AndroidManifest.xml") || has("src/main/AndroidManifest.xml")
+            return ProjectComponent(id: id, kind: android ? "mobile-android" : "backend", path: path, stack: android ? "Android, Gradle" : "Gradle",
+                                    checks: [NamedValue(name: "test", value: "./gradlew test")] + (android ? [NamedValue(name: "lint", value: "./gradlew lint")] : []))
+        }
+        if has("Package.swift") {
+            return ProjectComponent(id: id, kind: "backend", path: path, stack: "Swift package",
+                                    checks: [NamedValue(name: "test", value: "swift test"), NamedValue(name: "build", value: "swift build")])
+        }
+        let contents = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        if contents.contains(where: { $0.hasSuffix(".xcodeproj") || $0.hasSuffix(".xcworkspace") }) || has("Project.swift") {
+            return ProjectComponent(id: id, kind: "mobile-ios", path: path, stack: "iOS")
+        }
+        if has("go.mod") {
+            return ProjectComponent(id: id, kind: "backend", path: path, stack: "Go",
+                                    checks: [NamedValue(name: "test", value: "go test ./..."), NamedValue(name: "build", value: "go build ./...")])
+        }
+        if has("Cargo.toml") {
+            return ProjectComponent(id: id, kind: "backend", path: path, stack: "Rust",
+                                    checks: [NamedValue(name: "test", value: "cargo test"), NamedValue(name: "build", value: "cargo build")])
+        }
+        if has("pyproject.toml") || has("requirements.txt") {
+            return ProjectComponent(id: id, kind: "backend", path: path, stack: "Python", checks: [NamedValue(name: "test", value: "pytest")])
+        }
+        return nil
+    }
+}

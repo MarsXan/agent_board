@@ -8,6 +8,9 @@ packages:
   SwiftTerm:
     url: https://github.com/migueldeicaza/SwiftTerm
     from: 1.99.1
+  Yams:
+    url: https://github.com/jpsim/Yams
+    from: 6.2.2
 targets:
   AgentBoard:
     type: application
@@ -15,6 +18,9 @@ targets:
     sources: [AgentBoard]
     dependencies:
       - package: SwiftTerm
+      - package: Yams
+    scheme:
+      testTargets: [AgentBoardTests]
     info:
       path: AgentBoard/Info.plist
       properties:
@@ -27,11 +33,27 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.marsxan.AgentBoard
-        MARKETING_VERSION: "0.2.0"
-        CURRENT_PROJECT_VERSION: "2"
+        MARKETING_VERSION: "0.3.0"
+        CURRENT_PROJECT_VERSION: "3"
         SWIFT_VERSION: "5.0"
         # Consoles spawn shells and read ~/.claude, so the app runs unsandboxed.
         ENABLE_APP_SANDBOX: NO
         ENABLE_HARDENED_RUNTIME: NO
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+  # The workflow core (models, files, rules, engine) compiled on its own, so tests never launch the app.
+  AgentBoardTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - AgentBoardTests
+      - AgentBoard/Workflow/Core
+    dependencies:
+      - package: Yams
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.marsxan.AgentBoardTests
+        SWIFT_VERSION: "5.0"
+        GENERATE_INFOPLIST_FILE: YES
         CODE_SIGN_STYLE: Manual
         CODE_SIGN_IDENTITY: "-"
