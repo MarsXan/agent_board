@@ -15,6 +15,8 @@ struct DesignRequest {
     var existing: [ProjectComponent] = []
     /// mobile-coding-agents is installed or already in the project's packs.
     var mobileToolkit = false
+    /// Other folders the product already has code in, which the designer may read.
+    var repositories: [String] = []
 }
 
 /// The designer's proposal, turned into AgentBoard files and checked.
@@ -87,6 +89,12 @@ enum WorkflowDesigner {
             ? "The project folder has no code yet; put each component in its own sub-folder (a monorepo)."
             : "The project folder already has: " + request.existing.map { "\($0.id) (\($0.kind) at \($0.path), \($0.stack))" }.joined(separator: "; ")
                 + ". Keep their ids and paths, and read their files if you need to."
+        let repositories = request.repositories.isEmpty ? "" : """
+
+            These existing repositories belong to the product too, and you can read them: \
+            \(request.repositories.map { "`\($0)`" }.joined(separator: ", ")). Their components are listed above with \
+            paths relative to the project folder; keep those paths.
+            """
         let mayBeMobile = request.parts.isEmpty || request.parts.contains(where: MobileToolkit.isMobile)
             || request.existing.contains { MobileToolkit.isMobile($0.kind) }
         let toolkit = request.mobileToolkit && mayBeMobile ? """
@@ -113,7 +121,7 @@ enum WorkflowDesigner {
         Stack hints: \(request.stack.isEmpty ? "choose proven, mainstream technology that fits the idea" : request.stack)
         Quality bar: \(quality)
         Model budget: \(budget)
-        \(existing)\(toolkit)
+        \(existing)\(repositories)\(toolkit)
 
         ## How AgentBoard works
         - A workflow is a graph of nodes and edges. Node kinds:
@@ -250,6 +258,33 @@ enum WorkflowDesigner {
                               notes: object["notes"] as? String ?? "", repairs: repairs)
     }
 
+    /// Components found in other repositories, with paths relative to the project folder. A repository's own
+    /// root component is named after the repository, so ids don't clash.
+    static func components(inRepositories repositories: [URL], from root: URL) -> [ProjectComponent] {
+        repositories.flatMap { repository in
+            let relative = relativePath(from: root, to: repository)
+            return ComponentDetector.detect(in: repository).map { component in
+                var moved = component
+                if component.path == "." {
+                    moved.id = Slug.make(repository.lastPathComponent)
+                    moved.path = relative
+                } else {
+                    moved.path = relative == "." ? component.path : relative + "/" + component.path
+                }
+                return moved
+            }
+        }
+    }
+
+    /// "../game-server" for a folder next to the project.
+    static func relativePath(from base: URL, to target: URL) -> String {
+        let from = base.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        let to = target.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        let common = zip(from, to).prefix { $0 == $1 }.count
+        let parts = Array(repeating: "..", count: from.count - common) + to[common...]
+        return parts.isEmpty ? "." : parts.joined(separator: "/")
+    }
+
     private static func order(_ check: String) -> Int {
         ["install", "setup", "bootstrap", "test", "lint", "typecheck", "build"].firstIndex(of: check) ?? 9
     }
@@ -285,5 +320,95 @@ enum WorkflowDesigner {
         return WorkflowDefinition(id: id, name: entry["name"] as? String ?? id, description: entry["description"] as? String ?? "",
                                   forKinds: (entry["for"] as? [String] ?? []).compactMap(ItemKind.init(rawValue:)),
                                   start: entry["start"] as? String ?? nodes[0].id, nodes: nodes, edges: edges)
+    }
+}
+
+/// Reads a design run's `claude -p --output-format stream-json --include-partial-messages` output, one line
+/// at a time, and says what's happening: the files read and searches made, then how much of the design is
+/// written, and finally the result.
+struct DesignProgress {
+    enum Event: Equatable {
+        case activity(String)
+        /// The design's JSON so far, as Claude writes it.
+        case writing(String)
+        /// The final line, with the same fields as `--output-format json`.
+        case result(String)
+    }
+
+    private var writingDesign = false
+    private var design = ""
+
+    mutating func read(_ line: String) -> [Event] {
+        guard let data = line.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let type = object["type"] as? String else { return [] }
+        switch type {
+        case "stream_event":
+            guard let event = object["event"] as? [String: Any] else { return [] }
+            switch event["type"] as? String {
+            case "content_block_start":
+                let block = event["content_block"] as? [String: Any]
+                writingDesign = block?["type"] as? String == "tool_use" && block?["name"] as? String == "StructuredOutput"
+                return writingDesign ? [.activity("Writing the design")] : []
+            case "content_block_delta":
+                guard writingDesign, let part = (event["delta"] as? [String: Any])?["partial_json"] as? String,
+                      !part.isEmpty else { return [] }
+                design += part
+                return [.writing(design)]
+            case "content_block_stop":
+                writingDesign = false
+                return []
+            default:
+                return []
+            }
+        case "assistant":
+            let content = (object["message"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
+            return content.compactMap { block in
+                switch block["type"] as? String {
+                case "tool_use":
+                    return Self.describe(tool: block["name"] as? String ?? "", input: block["input"] as? [String: Any] ?? [:])
+                        .map(Event.activity)
+                case "text":
+                    let text = (block["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let line = text.components(separatedBy: .newlines).first ?? ""
+                    return line.isEmpty ? nil : .activity(line.count > 140 ? String(line.prefix(139)) + "…" : line)
+                default:
+                    return nil
+                }
+            }
+        case "result":
+            return [.result(line)]
+        default:
+            return []
+        }
+    }
+
+    static func describe(tool: String, input: [String: Any]) -> String? {
+        switch tool {
+        case "StructuredOutput": return nil
+        case "Read": return "Read " + ((input["file_path"] as? String).map { ($0 as NSString).lastPathComponent } ?? "a file")
+        case "Glob": return "Looked for " + (input["pattern"] as? String ?? "files")
+        case "Grep": return "Searched for “" + (input["pattern"] as? String ?? "") + "”"
+        default: return tool
+        }
+    }
+
+    /// The part of the design being written, from its JSON so far: "the workflows (3)".
+    static func section(of partial: String) -> String? {
+        func last(_ key: String) -> String.Index? {
+            partial.range(of: "\"\(key)\"\\s*:", options: [.regularExpression, .backwards])?.lowerBound
+        }
+        func count(_ key: String, after start: String.Index) -> Int {
+            partial[start...].components(separatedBy: "\"\(key)\"").count - 1
+        }
+        let sections = ["project", "roles", "workflows", "backlog", "notes"].compactMap { key in last(key).map { (key, $0) } }
+        guard let (key, start) = sections.max(by: { $0.1 < $1.1 }) else { return nil }
+        switch key {
+        case "project": return "the components"
+        case "roles": return "the team (\(count("readOnly", after: start)) agents)"
+        case "workflows": return "the workflows (\(count("start", after: start)))"
+        case "backlog": return "the backlog (\(count("priority", after: start)) items)"
+        default: return "the notes"
+        }
     }
 }

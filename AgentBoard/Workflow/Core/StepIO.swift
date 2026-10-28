@@ -8,6 +8,8 @@ enum VerdictParser {
         var findings: [Finding]
         var artifacts: [String]
         var items: [ProposedItem]
+        /// The components the item changes, when the step was asked for them.
+        var components: [String] = []
     }
 
     /// The last JSON object in the message that has a `verdict`, fenced or not, with prose around it.
@@ -22,7 +24,8 @@ enum VerdictParser {
                           summary: (object["summary"] as? String) ?? "",
                           findings: (object["findings"] as? [[String: Any]] ?? []).map(finding),
                           artifacts: (object["artifacts"] as? [Any] ?? []).compactMap { $0 as? String },
-                          items: (object["items"] as? [[String: Any]] ?? []).compactMap(item))
+                          items: (object["items"] as? [[String: Any]] ?? []).compactMap(item),
+                          components: (object["components"] as? [Any] ?? []).compactMap { $0 as? String })
         }
         return nil
     }
@@ -176,11 +179,24 @@ enum StepPrompt {
         example += "\"findings\": [{\"severity\": \"high|medium|low\", \"file\": \"path\", \"line\": 1, \"evidence\": \"what is wrong\", \"suggestion\": \"what to change\"}], "
         example += "\"artifacts\": [\"files you wrote\"]"
         if context.role?.name == "planner" { example += ", \"items\": []" }
+        let asksForComponents = needsComponents(context)
+        if asksForComponents { example += ", \"components\": [\"component ids\"]" }
         lines.append(example + "}")
         lines.append("```")
         lines.append("")
         lines.append("Use exactly one verdict: \(verdicts.map { "`\($0)`" }.joined(separator: ", ")). Leave findings empty when there are none.")
+        if asksForComponents {
+            lines.append("This \(context.item.kind.rawValue) doesn't say which components it changes yet. Set `components` to the ids of "
+                         + "every component it will change (\(context.project.components.map { "`\($0.id)`" }.joined(separator: ", "))); "
+                         + "when unsure about one, include it. Later steps for components left out are skipped.")
+        }
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// Whether the step should name the components the item changes: the item names none yet, the project
+    /// has several, and the step itself isn't tied to one.
+    static func needsComponents(_ context: Context) -> Bool {
+        context.item.components.isEmpty && context.project.components.count > 1 && context.node.component == nil
     }
 
     static func message(taskFile: String) -> String {

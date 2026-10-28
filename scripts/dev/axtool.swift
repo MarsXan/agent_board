@@ -7,6 +7,7 @@ import ApplicationServices
 // usage: axtool <pid> front | dump | quit
 //        axtool <pid> set <description> <text> | confirm <description>
 //        axtool <pid> press <title-or-description> [menu item] | menu <title> | menudump <button>
+//        axtool <pid> scroll <x 0…1> <y 0…1> [text]   (the innermost scroll area showing text, default START)
 let args = CommandLine.arguments
 let pid = pid_t(args[1])!
 let app = AXUIElementCreateApplication(pid)
@@ -53,6 +54,21 @@ case "menu":
     // A main-menu item by title; works while the app is in the background.
     guard let item = find(role: ["AXMenuItem"], name: args[3]) else { print("no menu item \(args[3])"); exit(1) }
     print("menu: \(AXUIElementPerformAction(item, kAXPressAction as CFString).rawValue)")
+case "scroll":
+    let marker = args.count > 5 ? args[5] : "START"
+    var areas: [(AXUIElement, Int)] = []
+    _ = walk(app) { element, depth in
+        if text(element, kAXRoleAttribute) == "AXScrollArea",
+           walk(element, { inner, _ in [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute].contains { text(inner, $0) == marker } }) != nil {
+            areas.append((element, depth))
+        }
+        return false
+    }
+    guard let area = areas.max(by: { $0.1 < $1.1 })?.0 else { print("no scroll area showing \(marker)"); exit(1) }
+    for (bar, value) in [(kAXHorizontalScrollBarAttribute, args[3]), (kAXVerticalScrollBarAttribute, args[4])] {
+        if let bar = attribute(area, bar) { AXUIElementSetAttributeValue(bar as! AXUIElement, kAXValueAttribute as CFString, NSNumber(value: Double(value)!)) }
+    }
+    print("scrolled")
 case "quit":
     print(NSRunningApplication(processIdentifier: pid)?.terminate() ?? false)
 case "front":

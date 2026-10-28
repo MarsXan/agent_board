@@ -318,6 +318,7 @@ final class RunCoordinator: ObservableObject {
             return
         }
         if !parsed.items.isEmpty { addProposedItems(parsed.items, from: run) }
+        if !parsed.components.isEmpty { setComponents(parsed.components, from: run, node: nodeID) }
         let record = StepRecord(node: nodeID, round: run.node(nodeID).round, verdict: parsed.verdict, summary: parsed.summary,
                                 findings: parsed.findings, artifacts: parsed.artifacts, startedAt: run.node(nodeID).startedAt)
         mutate(runID) { run, machine in machine.finish(record, in: &run) }
@@ -349,6 +350,17 @@ final class RunCoordinator: ObservableObject {
                 }
             }
         }
+    }
+
+    /// Saves the components a step said the item changes, when the item didn't name any.
+    private func setComponents(_ named: [String], from run: RunState, node nodeID: String) {
+        guard var item = workspace.item(run.itemID), item.components.isEmpty else { return }
+        var seen = Set<String>()
+        let known = named.map { Slug.make($0) }.filter { workspace.config.component($0) != nil && seen.insert($0).inserted }
+        guard !known.isEmpty else { return }
+        item.components = known
+        guard (try? workspace.save(item)) != nil else { return }
+        update(run.id) { $0.log("This \(item.kind.rawValue) changes \(known.joined(separator: ", "))", node: nodeID) }
     }
 
     private func addProposedItems(_ proposed: [ProposedItem], from run: RunState) {

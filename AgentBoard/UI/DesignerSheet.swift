@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Runs the workflow designer: one `claude -p` call held to the design schema.
@@ -8,12 +9,18 @@ final class DesignerModel: ObservableObject {
     @Published var stack = ""
     @Published var quality = "product"
     @Published var budget = "balanced"
+    /// Other folders the product already has code in.
+    @Published var repositories: [URL] = []
     @Published private(set) var isDesigning = false
     @Published private(set) var started: Date?
     @Published private(set) var proposal: DesignProposal?
     @Published private(set) var failure: String?
     /// How long the design took and what it cost, when claude reported it.
     @Published private(set) var stats: String?
+    /// What the designer did lately, newest last.
+    @Published private(set) var activity: [String] = []
+    /// The part of the design being written and how much of it there is, once Claude starts writing it.
+    @Published private(set) var writing: (section: String?, characters: Int)?
     private var process: Process?
 
     init(idea: String = "") {
@@ -27,42 +34,108 @@ final class DesignerModel: ObservableObject {
     ]
 
     private func request(for workspace: ProjectWorkspace) -> DesignRequest {
-        let existing = workspace.config.components.isEmpty ? ComponentDetector.detect(in: workspace.root) : workspace.config.components
+        var existing = workspace.config.components.isEmpty ? ComponentDetector.detect(in: workspace.root) : workspace.config.components
+        let known = Set(existing.map(\.path))
+        existing += WorkflowDesigner.components(inRepositories: repositories, from: workspace.root).filter { !known.contains($0.path) }
         return DesignRequest(projectName: workspace.config.name, idea: idea.trimmingCharacters(in: .whitespacesAndNewlines),
                              parts: Self.partChoices.map(\.kind).filter(parts.contains), stack: stack,
                              quality: quality, budget: budget, existing: existing,
-                             mobileToolkit: MobileToolkit.installedFolder != nil || workspace.config.packs.contains { $0.name == "mobile-core" })
+                             mobileToolkit: MobileToolkit.installedFolder != nil || workspace.config.packs.contains { $0.name == "mobile-core" },
+                             repositories: repositories.map(\.path))
     }
 
     func design(for workspace: ProjectWorkspace) {
         let request = request(for: workspace)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["claude", "-p", WorkflowDesigner.prompt(request), "--output-format", "json",
-                             "--json-schema", WorkflowDesigner.schema, "--model", "opus", "--effort", "high",
-                             "--no-session-persistence", "--tools", "Read,Glob,Grep"]
+        process.arguments = ["claude", "-p", WorkflowDesigner.prompt(request), "--output-format", "stream-json", "--verbose",
+                             "--include-partial-messages", "--json-schema", WorkflowDesigner.schema, "--model", "opus",
+                             "--effort", "high", "--no-session-persistence", "--tools", "Read,Glob,Grep"]
+            + repositories.flatMap { ["--add-dir", $0.path] }
         process.environment = AgentLauncher.baseEnvironment()
         process.currentDirectoryURL = workspace.root
+        let output = Pipe()
+        let errors = Pipe()
+        process.standardOutput = output
+        process.standardError = errors
+        process.standardInput = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            failure = "Couldn't start claude: \(error.localizedDescription)"
+            return
+        }
         self.process = process
         isDesigning = true
         started = Date()
         failure = nil
         proposal = nil
         stats = nil
+        activity = []
+        writing = nil
         let designs = Self.designsFolder(workspace)
+        let run = DesignRun()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 900) {
+            guard self.process === process else { return }
+            run.timedOut = true
+            process.terminate()
+        }
 
+        DispatchQueue.global().async {
+            run.errors = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        }
         DispatchQueue.global(qos: .userInitiated).async {
-            let output = ProcessRunner.run(process, timeout: 900)
-            Self.keep(output.output, in: designs)
+            var progress = DesignProgress()
+            var result: String?
+            var pending = Data()
+            let reader = output.fileHandleForReading
+            while true {
+                let chunk = reader.availableData
+                if chunk.isEmpty { break }
+                pending.append(chunk)
+                while let end = pending.firstIndex(of: 0x0A) {
+                    let line = String(decoding: pending[pending.startIndex..<end], as: UTF8.self)
+                    pending.removeSubrange(pending.startIndex...end)
+                    var updates: [DesignProgress.Event] = []
+                    for event in progress.read(line) {
+                        if case .result(let text) = event { result = text } else { updates.append(event) }
+                    }
+                    if !updates.isEmpty {
+                        DispatchQueue.main.async { if self.process === process { self.apply(updates) } }
+                    }
+                }
+            }
+            process.waitUntilExit()
+            if let result { Self.keep(result, in: designs) }
             DispatchQueue.main.async {
                 guard self.process === process else { return }
                 self.process = nil
                 self.isDesigning = false
-                if output.status == -2 {
+                if run.timedOut {
                     self.failure = "The designer took too long (15 minutes)"
                 } else {
-                    self.read(output.output, request: request, otherwise: output.combined)
+                    self.read(result ?? "", request: request, otherwise: run.errors.trimmingCharacters(in: .whitespacesAndNewlines))
                 }
+            }
+        }
+    }
+
+    /// What a design run's threads share: whether it timed out, and what claude wrote to stderr.
+    private final class DesignRun: @unchecked Sendable {
+        var timedOut = false
+        var errors = ""
+    }
+
+    private func apply(_ events: [DesignProgress.Event]) {
+        for event in events {
+            switch event {
+            case .activity(let text):
+                if activity.last != text { activity.append(text) }
+                if activity.count > 6 { activity.removeFirst(activity.count - 6) }
+            case .writing(let design):
+                writing = (DesignProgress.section(of: design), design.utf8.count)
+            case .result:
+                break
             }
         }
     }
@@ -215,6 +288,23 @@ struct DesignerSheet: View {
                     TextField("NestJS, Postgres, Redis, React admin, Docker Compose on a VPS", text: $model.stack)
                         .textFieldStyle(.roundedBorder)
                 }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Existing repositories (optional)").font(.system(size: 12, weight: .semibold))
+                    ForEach(model.repositories, id: \.self) { repository in
+                        HStack(spacing: 6) {
+                            Image(systemName: "folder").font(.system(size: 11)).foregroundStyle(.secondary)
+                            Text((repository.path as NSString).abbreviatingWithTildeInPath)
+                                .font(.system(size: 11, design: .monospaced)).lineLimit(1).truncationMode(.head)
+                            Spacer()
+                            Button { model.repositories.removeAll { $0 == repository } } label: { Image(systemName: "minus.circle") }
+                                .buttonStyle(.borderless)
+                                .help("Remove")
+                        }
+                    }
+                    Button("Add Repository…", action: addRepositories)
+                    Text("Other folders the product already has code in, such as a separate backend. The designer reads them, and their components join the project.")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                }
                 HStack(alignment: .top, spacing: 24) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Quality bar").font(.system(size: 12, weight: .semibold))
@@ -247,6 +337,21 @@ struct DesignerSheet: View {
         }
     }
 
+    private func addRepositories() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = true
+        panel.directoryURL = workspace.root.deletingLastPathComponent()
+        panel.message = "Choose folders the product already has code in"
+        panel.prompt = "Add"
+        guard panel.runModal() == .OK else { return }
+        let project = workspace.root.resolvingSymlinksInPath().path
+        for url in panel.urls where url.resolvingSymlinksInPath().path != project && !model.repositories.contains(url) {
+            model.repositories.append(url)
+        }
+    }
+
     private var qualityHelp: String {
         switch model.quality {
         case "prototype": "Fast: one code review and checks."
@@ -271,10 +376,29 @@ struct DesignerSheet: View {
                 ProgressView().controlSize(.large)
                 Text("Designing the team and workflows…").font(.system(size: 14, weight: .semibold))
                 if let started = model.started {
-                    Text("\(Int(context.date.timeIntervalSince(started))) s · Opus is reading the idea\(workspace.config.components.isEmpty ? "" : " and the project") and planning the work")
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                    let seconds = Int(context.date.timeIntervalSince(started))
+                    let elapsed = seconds >= 60 ? "\(seconds / 60) min \(seconds % 60) s" : "\(seconds) s"
+                    if let writing = model.writing {
+                        Text("\(elapsed) · writing \(writing.section ?? "the design") · "
+                             + ByteCountFormatter.string(fromByteCount: Int64(writing.characters), countStyle: .file))
+                            .font(.system(size: 12)).foregroundStyle(.secondary)
+                    } else {
+                        Text("\(elapsed) · Opus is reading the idea\(workspace.config.components.isEmpty ? "" : " and the project") and planning the work")
+                            .font(.system(size: 12)).foregroundStyle(.secondary)
+                    }
                 }
-                Text("This usually takes one to three minutes.").font(.system(size: 11)).foregroundStyle(.tertiary)
+                if !model.activity.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(model.activity.enumerated()), id: \.offset) { index, line in
+                            Text(line).font(.system(size: 11)).lineLimit(1)
+                                .foregroundStyle(index == model.activity.count - 1 ? .secondary : .tertiary)
+                        }
+                    }
+                    .frame(width: 560, alignment: .leading)
+                    .padding(12)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.04)))
+                }
+                Text("A design usually takes 5 to 10 minutes.").font(.system(size: 11)).foregroundStyle(.tertiary)
             }
         }
     }

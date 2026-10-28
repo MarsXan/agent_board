@@ -79,7 +79,7 @@ or a shell), Claude's permission mode, and whether each new console gets its own
 |---|---|
 | **Board** (⌘1) | The consoles. Each run gets a team box with a console per step |
 | **Items** (⌘2) | Ideas, features, bugs and the rest on a board by status, with each run's steps, timeline, findings and gates |
-| **Workflows** (⌘3) | Edit workflows as a graph or as YAML, check them, and dry-run them by picking each step's verdict |
+| **Workflows** (⌘3) | Edit workflows as a graph (the main flow runs down one column, gates and stops beside it) or as YAML, check them, and dry-run them by picking each step's verdict |
 | **Agents** (⌘4) | The team: each agent's model, effort, permission mode, tools, packs, verdicts and prompt; Project settings |
 
 ![Workflow editor](docs/images/workflow.png)
@@ -98,9 +98,12 @@ high effort and read-only tools, held to a JSON schema, proposes:
 - a first backlog, ordered so foundations come first.
 
 A step that names an agent nobody defined gets the built-in one, and an invalid workflow is replaced by the built-in.
-The review screen lists every repair. A four-part design takes about 7 minutes and costs about $1.70 (the review shows
-both). Every reply is kept in `.agentboard/runs/designs/`, and **Reopen Last Design** opens the newest one without asking
-Claude again.
+The review screen lists every repair. A four-part design takes about 7 minutes and costs about $2 (the review shows
+both). While it works, the sheet shows what Claude reads and which part of the design it's writing. Every reply is kept
+in `.agentboard/runs/designs/`, and **Reopen Last Design** opens the newest one without asking Claude again.
+
+Add **Existing repositories** when the product already has code in other folders, such as a separate backend. The
+designer reads them, and their components join the project with paths relative to it.
 
 ![Designer](docs/images/designer.png)
 
@@ -171,7 +174,8 @@ made) and `end`.
   The console gets one line: "Read your task in … and do it". Delivery is confirmed through Claude's hooks and retried.
   The verdict JSON comes from the Stop hook, and a step that forgets it gets one reminder.
 - A step that works on one component passes at once, without a console, when the item lists the components it touches
-  and that one isn't among them. That keeps per-component builders and scoped reviewers fast.
+  and that one isn't among them. That keeps per-component builders and scoped reviewers fast. An item that names no
+  components gets them from its first agent step, which is asked which components the change touches.
 - Loops are bounded (`max`, then `exhausted`), and a verdict with no edge stops the run and asks you.
 - `merge` follows the project's policy. With `auto`, a repository with a GitHub remote gets a pull request through `gh`,
   and any other repository gets a local merge, through a temporary worktree when your checkout isn't on `main`.
@@ -240,5 +244,3 @@ launching the app. `scripts/dev/` drives a second AgentBoard on a scratch board,
 - Interrupting a console yourself (Esc or ⌃C in it) is noticed; other ways of stopping Claude mid-turn show up as
   **Done** once Claude reports it has been idle for a minute.
 - Dictation uses macOS speech recognition in your system language, on the Mac when it supports that.
-- The workflow editor lays out large workflows (twenty steps and more) busily; drag steps where you want them.
-- An item that lists no components runs every component's steps.

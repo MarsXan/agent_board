@@ -219,4 +219,72 @@ final class WorkflowDesignerTests: XCTestCase {
         XCTAssertTrue(task.contains("- feature: Rooms and matchmaking\n- bug: Login fails on Safari"))
         XCTAssertTrue(task.contains("\"items\": []"), "the planner is asked for items")
     }
+
+    // MARK: Progress and repositories
+
+    func testProgressFollowsTheStream() {
+        var progress = DesignProgress()
+        let lines = [
+            #"{"type":"system","subtype":"init"}"#,
+            #"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/p/backend/package.json"}}]}}"#,
+            #"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Glob","input":{"pattern":"**/*.ts"}},{"type":"text","text":"The backend is NestJS.\nMore."}]}}"#,
+            #"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","name":"Grep"}}}"#,
+            #"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{\"pattern\""}}}"#,
+            #"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","name":"StructuredOutput"}}}"#,
+            #"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{\"project\": {"}}}"#,
+            #"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"}, \"roles\": [{\"name\""}}}"#,
+            #"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"StructuredOutput","input":{}}]}}"#,
+            #"{"type":"result","subtype":"success","structured_output":{}}"#,
+            "not json",
+        ]
+        let events = lines.flatMap { progress.read($0) }
+        XCTAssertEqual(events, [
+            .activity("Read package.json"),
+            .activity("Looked for **/*.ts"),
+            .activity("The backend is NestJS."),
+            .activity("Writing the design"),
+            .writing(#"{"project": {"#),
+            .writing(#"{"project": {}, "roles": [{"name""#),
+            .result(#"{"type":"result","subtype":"success","structured_output":{}}"#),
+        ], "the Grep tool's own input isn't the design")
+    }
+
+    func testSectionBeingWritten() {
+        XCTAssertNil(DesignProgress.section(of: "{"))
+        XCTAssertEqual(DesignProgress.section(of: #"{"project": {"name": "x"#), "the components")
+        XCTAssertEqual(DesignProgress.section(of: #"{"project": {}, "roles": [{"readOnly": true}, {"readOnly": false}, {"na"#),
+                       "the team (2 agents)")
+        XCTAssertEqual(DesignProgress.section(of: #"{"roles": [], "workflows": [{"id": "idea", "start": "prd"}, {"id": "feature", "start":"#),
+                       "the workflows (2)")
+        XCTAssertEqual(DesignProgress.section(of: #"{"workflows": [{"start": "a"}], "backlog": [{"priority": "high"}]"#),
+                       "the backlog (1 items)")
+    }
+
+    func testRepositoriesJoinWithPathsFromTheProject() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("ab-repos-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let project = base.appendingPathComponent("hokm")
+        let server = base.appendingPathComponent("hokm-server")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: server.appendingPathComponent("admin"), withIntermediateDirectories: true)
+        try #"{"scripts": {"test": "jest"}, "dependencies": {"@nestjs/core": "11"}}"#.write(to: server.appendingPathComponent("package.json"), atomically: true, encoding: .utf8)
+        try #"{"scripts": {"build": "vite build"}, "dependencies": {"react": "19"}}"#.write(to: server.appendingPathComponent("admin/package.json"), atomically: true, encoding: .utf8)
+
+        XCTAssertEqual(WorkflowDesigner.relativePath(from: project, to: server), "../hokm-server")
+        XCTAssertEqual(WorkflowDesigner.relativePath(from: project, to: project.appendingPathComponent("apps/api")), "apps/api")
+        XCTAssertEqual(WorkflowDesigner.relativePath(from: project, to: project), ".")
+
+        let components = WorkflowDesigner.components(inRepositories: [server], from: project)
+        XCTAssertEqual(components.map(\.id), ["hokm-server", "admin"])
+        XCTAssertEqual(components.map(\.path), ["../hokm-server", "../hokm-server/admin"])
+        XCTAssertEqual(components.map(\.kind), ["backend", "dashboard"])
+
+        var request = request
+        request.repositories = [server.path]
+        request.existing = components
+        let prompt = WorkflowDesigner.prompt(request)
+        XCTAssertTrue(prompt.contains("`\(server.path)`"))
+        XCTAssertTrue(prompt.contains("hokm-server (backend at ../hokm-server"))
+        XCTAssertFalse(WorkflowDesigner.prompt(self.request).contains("existing repositories belong"))
+    }
 }

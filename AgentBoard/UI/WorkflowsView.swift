@@ -240,16 +240,13 @@ struct WorkflowCanvas: View {
         if let workflow = editor.workflow {
             let extent = canvasSize(workflow)
             let start = workflow.node(workflow.start).map(editor.point(of:)) ?? .zero
-            ScrollViewReader { proxy in
+            // Wide rows center the main column far from the left, so wide workflows open at their top middle.
+            let isWide = start.x + size.width * 1.7 > 900
             ScrollView([.horizontal, .vertical]) {
                 ZStack(alignment: .topLeading) {
                     Color.clear
                         .contentShape(Rectangle())
                         .onTapGesture { editor.selection = nil }
-                    // Where the view opens: scrolled right only as far as the start step needs, since wide rows
-                    // center it far from the left.
-                    Color.clear.frame(width: 1, height: 1).id(Self.startAnchor)
-                        .position(x: max(1, start.x - 520), y: max(1, start.y - size.height / 2 - 40))
                     Canvas { context, _ in draw(workflow, in: &context) }
                         .allowsHitTesting(false)
                     ForEach(workflow.nodes) { node in
@@ -265,16 +262,14 @@ struct WorkflowCanvas: View {
                 .frame(width: extent.width, height: extent.height, alignment: .topLeading)
                 .coordinateSpace(name: "workflow-canvas")
             }
+            .defaultScrollAnchor(isWide ? .top : .topLeading)
+            // A new scroll view for each workflow, so each one opens at its own start.
+            .id(editor.originalID ?? workflow.id)
             .focusable()
             .focusEffectDisabled()
             .onDeleteCommand { editor.deleteSelection() }
-            .onAppear { DispatchQueue.main.async { proxy.scrollTo(Self.startAnchor, anchor: .topLeading) } }
-            .onChange(of: editor.originalID) { _, _ in DispatchQueue.main.async { proxy.scrollTo(Self.startAnchor, anchor: .topLeading) } }
-            }
         }
     }
-
-    private static let startAnchor = "workflow-start"
 
     private func canvasSize(_ workflow: WorkflowDefinition) -> CGSize {
         let maxX = workflow.nodes.map { $0.x ?? 0 }.max() ?? 0

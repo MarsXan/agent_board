@@ -171,6 +171,32 @@ final class WorkflowEngineTests: XCTestCase {
         }
     }
 
+    func testStepsNameTheComponentsOfItemsThatDont() throws {
+        let feature = try workflow("feature")
+        var project = ProjectConfig(name: "Hokm")
+        project.components = [ProjectComponent(id: "backend", kind: "backend", path: "backend"),
+                              ProjectComponent(id: "dashboard", kind: "dashboard", path: "dashboard")]
+        var context = StepPrompt.Context(project: project, item: WorkItem(id: "i1", kind: .feature, title: "Bans page"),
+                                         workflow: feature, node: try XCTUnwrap(feature.node("spec")), role: BuiltInRoles.role("spec-writer"),
+                                         run: RunState(id: "r1", itemID: "i1", workflowID: "feature", branch: "b"),
+                                         stepTitle: "Spec writer", workdir: "/tmp/w", earlier: [])
+        XCTAssertTrue(StepPrompt.task(context).contains("\"components\": [\"component ids\"]"))
+        XCTAssertTrue(StepPrompt.task(context).contains("`backend`, `dashboard`"))
+
+        context.item.components = ["dashboard"]
+        XCTAssertFalse(StepPrompt.needsComponents(context), "not once the item names them")
+        context.item.components = []
+        context.node.component = "backend"
+        XCTAssertFalse(StepPrompt.needsComponents(context), "not from a step tied to one component")
+        context.node.component = nil
+        context.project.components.removeLast()
+        XCTAssertFalse(StepPrompt.needsComponents(context), "not with one component")
+
+        let reply = #"Done. {"verdict": "pass", "summary": "Spec written", "components": ["dashboard", "backend"]}"#
+        XCTAssertEqual(VerdictParser.parse(reply)?.components, ["dashboard", "backend"])
+        XCTAssertEqual(VerdictParser.parse(#"{"verdict": "pass"}"#)?.components, [])
+    }
+
     func testStepsForUntouchedComponentsAreSkipped() throws {
         var project = ProjectConfig(name: "Hokm")
         project.components = [ProjectComponent(id: "backend", kind: "backend", path: "backend"),
