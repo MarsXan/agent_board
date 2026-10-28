@@ -1,10 +1,18 @@
 import Foundation
 
-/// Knowledge packs are Claude Code plugin folders. A step loads its agent's packs and its component's.
+/// Knowledge packs are Claude Code plugin folders. A step loads its agent's packs and the packs of the
+/// components it works on.
 enum KnowledgePacks {
+    /// The components a step works on: its own, else the ones the item touches, else all of them.
+    static func components(of node: WorkflowNode, item: WorkItem, in project: ProjectConfig) -> [ProjectComponent] {
+        if let component = project.component(node.component) { return [component] }
+        let touched = item.components.compactMap(project.component)
+        return touched.isEmpty ? project.components : touched
+    }
+
     /// The folders a step loads, by pack name, for `--plugin-dir`.
-    static func folders(role: AgentRole?, component: ProjectComponent?, in project: ProjectConfig) -> [NamedValue] {
-        let names = (role?.packs ?? []) + (component?.packs ?? [])
+    static func folders(role: AgentRole?, components: [ProjectComponent], in project: ProjectConfig) -> [NamedValue] {
+        let names = (role?.packs ?? []) + components.flatMap(\.packs)
         var seen = Set<String>()
         return names.compactMap { name in
             guard seen.insert(name).inserted, let pack = project.packs.first(where: { $0.name == name }) else { return nil }

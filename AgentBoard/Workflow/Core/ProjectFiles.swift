@@ -164,10 +164,14 @@ enum ComponentDetector {
     static func detect(in root: URL) -> [ProjectComponent] {
         var found: [ProjectComponent] = []
         if let component = component(at: root, id: "app", path: ".") { found.append(component) }
+        // A cross-platform app's android, ios and other folders are its own, not components of their own.
+        let platformFolders: Set<String> = ["flutter", "react-native"].contains(found.first?.kind ?? "")
+            ? ["android", "ios", "macos", "linux", "windows", "web"] : []
         let children = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
         for child in children.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
             let name = child.lastPathComponent
             guard !name.hasPrefix("."), !["node_modules", "build", "dist", "Pods", "vendor", "docs"].contains(name),
+                  !platformFolders.contains(name),
                   (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true,
                   let component = component(at: child, id: Slug.make(name), path: name) else { continue }
             found.append(component)

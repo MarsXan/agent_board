@@ -164,7 +164,8 @@ final class RunCoordinator: ObservableObject {
             if let model { definition["model"] = model }
             agentsJSON = (try? JSONSerialization.data(withJSONObject: [role.name: definition])).flatMap { String(data: $0, encoding: .utf8) }
         }
-        let pluginDirs = KnowledgePacks.folders(role: role, component: config.component(node.component), in: config).map(\.value)
+        let components = KnowledgePacks.components(of: node, item: item, in: config)
+        let pluginDirs = KnowledgePacks.folders(role: role, components: components, in: config).map(\.value)
         let stepTitle = WorkflowMachine(workflow: workflow, roles: workspace.roles).title(node)
         return AgentLauncher.LaunchSpec(
             kind: .claude, sessionID: tile.sessionID,
@@ -263,7 +264,8 @@ final class RunCoordinator: ObservableObject {
             "\(workflow.node(record.node).map(machine.title) ?? record.node) (\(record.verdict)\(record.round > 1 ? ", round \(record.round)" : "")): \(record.summary)"
         }
         let backlog = workspace.items.filter { $0.parent == item.id }.map { "\($0.kind.rawValue): \($0.title)" }
-        let packs = KnowledgePacks.folders(role: workspace.role(node.role), component: workspace.config.component(node.component),
+        let packs = KnowledgePacks.folders(role: workspace.role(node.role),
+                                           components: KnowledgePacks.components(of: node, item: item, in: workspace.config),
                                            in: workspace.config)
         let context = StepPrompt.Context(project: workspace.config, item: item, workflow: workflow, node: node,
                                          role: workspace.role(node.role), run: current, stepTitle: stepTitle,

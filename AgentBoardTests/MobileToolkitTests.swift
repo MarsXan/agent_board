@@ -49,6 +49,18 @@ final class MobileToolkitTests: XCTestCase {
         XCTAssertEqual(MobileToolkit.packs(in: folder).map(\.name), ["mobile-flutter", "mobile-core"], "in folder order; docs isn't a pack")
     }
 
+    func testFlutterAppsPlatformFoldersArentComponents() throws {
+        let root = try temporaryFolder()
+        try write("name: hello_app\n", to: root.appendingPathComponent("pubspec.yaml"))
+        try write("", to: root.appendingPathComponent("android/build.gradle.kts"))
+        try write("", to: root.appendingPathComponent("android/app/src/main/AndroidManifest.xml"))
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("ios/Runner.xcodeproj"), withIntermediateDirectories: true)
+        try write("{\"scripts\": {\"test\": \"jest\"}, \"dependencies\": {\"express\": \"4\"}}", to: root.appendingPathComponent("api/package.json"))
+        let components = ComponentDetector.detect(in: root)
+        XCTAssertEqual(components.map(\.id), ["app", "api"])
+        XCTAssertEqual(components.map(\.kind), ["flutter", "backend"])
+    }
+
     func testCheckPresetsNameThePlatform() {
         XCTAssertEqual(MobileToolkit.checkPresets(for: "flutter").map(\.value),
                        ["mobile verify --level test --platform flutter", "mobile verify --level full --platform flutter", "mobile risk --fail-on block"])
@@ -107,11 +119,24 @@ final class MobileToolkitTests: XCTestCase {
         var role = AgentRole(name: "builder")
         role.packs = ["mobile-core"]
 
-        let folders = KnowledgePacks.folders(role: role, component: component, in: config)
+        let folders = KnowledgePacks.folders(role: role, components: [component], in: config)
         XCTAssertEqual(folders.map(\.name), ["mobile-core", "mobile-flutter"], "each pack once, unknown ones skipped")
         XCTAssertEqual(KnowledgePacks.binFolders(folders.map(\.value)), [folder.appendingPathComponent("core/bin").path])
         XCTAssertEqual(KnowledgePacks.path("/usr/bin:/bin", adding: ["/a/bin"]), "/a/bin:/usr/bin:/bin")
         XCTAssertEqual(KnowledgePacks.path(nil, adding: ["/a/bin"]), "/a/bin")
+    }
+
+    func testStepsWithoutAComponentWorkOnTheItemsComponents() {
+        var config = ProjectConfig(name: "App")
+        config.components = [ProjectComponent(id: "app", kind: "flutter", path: "app"),
+                             ProjectComponent(id: "api", kind: "backend", path: "api")]
+        var item = WorkItem(id: "i1", kind: .feature, title: "Login")
+        let build = WorkflowNode(id: "build", kind: .agent, role: "builder")
+        XCTAssertEqual(KnowledgePacks.components(of: build, item: item, in: config).map(\.id), ["app", "api"], "all when the item names none")
+        item.components = ["app", "gone"]
+        XCTAssertEqual(KnowledgePacks.components(of: build, item: item, in: config).map(\.id), ["app"])
+        let scoped = WorkflowNode(id: "build-api", kind: .agent, role: "builder", component: "api")
+        XCTAssertEqual(KnowledgePacks.components(of: scoped, item: item, in: config).map(\.id), ["api"], "a step's own component wins")
     }
 
     func testPackAgentsBecomeRolesThatLoadThePack() throws {
