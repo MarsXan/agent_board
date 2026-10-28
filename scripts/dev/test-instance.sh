@@ -14,10 +14,10 @@ mkdir -p "${board:h}"
 if [[ -n $project ]]; then
   printf '{"version":1,"projectPath":"%s","tiles":[],"teams":[],"defaultKind":"claude","useWorktrees":false,"magnification":1,"visibleCenterX":20000,"visibleCenterY":20000}\n' "$project" > "$board"
 fi
-before=" $(pgrep -x AgentBoard | tr '\n' ' ') "
+before=" $( (pgrep -x AgentBoard || true) | tr '\n' ' ') "
 open -g -n --env AGENTBOARD_BOARD_FILE="$board" "$app"
 for _ in {1..50}; do
-  for pid in $(pgrep -x AgentBoard); do
+  for pid in $(pgrep -x AgentBoard || true); do
     [[ $before == *" $pid "* ]] || { echo $pid; exit 0; }
   done
   sleep 0.2
