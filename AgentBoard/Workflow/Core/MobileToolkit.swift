@@ -117,6 +117,39 @@ enum MobileToolkit {
                 NamedValue(name: "mobile risk", value: "mobile risk --fail-on block")]
     }
 
+    /// The `mobile detect --json` key for a component kind.
+    static func detectKey(for kind: String) -> String? {
+        ["mobile-ios": "ios", "mobile-android": "android", "flutter": "flutter", "react-native": "react-native",
+         "kmp": "kotlin-multiplatform"][kind]
+    }
+
+    /// Stack facts from `mobile detect --json` for a component: SDK and OS versions, then the libraries it found
+    /// for state, routing, persistence, testing and code generation.
+    static func stackFacts(fromDetect report: [String: Any], kind: String) -> [String] {
+        guard let key = detectKey(for: kind), let info = report[key] as? [String: Any] else { return [] }
+        func text(_ value: Any?) -> String? {
+            if let value = value as? String, !value.isEmpty { return value }
+            return (value as? NSNumber)?.stringValue
+        }
+        var facts: [String] = []
+        if let dart = text(info["dartSdk"]) { facts.append("Dart \(dart)") }
+        if let flutter = text(info["flutterSdkVersion"]) ?? text(info["pinnedFlutter"]) ?? text(info["flutterSdk"]) {
+            facts.append("Flutter \(flutter)")
+        }
+        if let swift = (info["swiftVersions"] as? [Any])?.compactMap(text).max() { facts.append("Swift \(swift)") }
+        if let ios = text(info["iosDeploymentTarget"]) { facts.append("iOS \(ios)+") }
+        if let targets = info["deploymentTargets"] as? [String: Any] {
+            facts += targets.keys.sorted().compactMap { os in text(targets[os]).map { "\(os) \($0)+" } }
+        }
+        if let minimum = text(info["androidMinSdk"]) ?? text(info["minSdk"]) { facts.append("minSdk \(minimum)") }
+        if let target = text(info["targetSdk"]) { facts.append("targetSdk \(target)") }
+        for group in ["state", "routing", "persistence", "testing", "codegen"] {
+            facts += (info[group] as? [Any] ?? []).compactMap(text)
+        }
+        var seen = Set<String>()
+        return facts.filter { seen.insert($0).inserted }
+    }
+
     static let releaseCheckPrompt = """
         Check that this component is ready to release, with the mobile toolkit's release readiness checklist: read \
         skills/release-check/SKILL.md in the mobile-core pack (its folder is listed under Knowledge packs) and follow \

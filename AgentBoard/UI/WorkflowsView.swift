@@ -246,9 +246,10 @@ struct WorkflowCanvas: View {
                     Color.clear
                         .contentShape(Rectangle())
                         .onTapGesture { editor.selection = nil }
-                    // Where the view opens: just above the start step, which wide rows can push far from the left.
+                    // Where the view opens: scrolled right only as far as the start step needs, since wide rows
+                    // center it far from the left.
                     Color.clear.frame(width: 1, height: 1).id(Self.startAnchor)
-                        .position(x: start.x, y: max(1, start.y - size.height / 2 - 40))
+                        .position(x: max(1, start.x - 520), y: max(1, start.y - size.height / 2 - 40))
                     Canvas { context, _ in draw(workflow, in: &context) }
                         .allowsHitTesting(false)
                     ForEach(workflow.nodes) { node in
@@ -267,8 +268,8 @@ struct WorkflowCanvas: View {
             .focusable()
             .focusEffectDisabled()
             .onDeleteCommand { editor.deleteSelection() }
-            .onAppear { DispatchQueue.main.async { proxy.scrollTo(Self.startAnchor, anchor: .top) } }
-            .onChange(of: editor.originalID) { _, _ in DispatchQueue.main.async { proxy.scrollTo(Self.startAnchor, anchor: .top) } }
+            .onAppear { DispatchQueue.main.async { proxy.scrollTo(Self.startAnchor, anchor: .topLeading) } }
+            .onChange(of: editor.originalID) { _, _ in DispatchQueue.main.async { proxy.scrollTo(Self.startAnchor, anchor: .topLeading) } }
             }
         }
     }
@@ -401,11 +402,13 @@ struct WorkflowCanvas: View {
         let low = min(a.y, b.y) - size.height, high = max(a.y, b.y) + size.height
         let passed = workflow.nodes.map { editor.point(of: $0) }.filter { $0.y >= low && $0.y <= high }.map(\.x)
         let bulge = (passed.max() ?? max(a.x, b.x)) + size.width / 2 + 40 + CGFloat(lane) * 24
+        // Control points that put the curve's middle, where its label sits, at `bulge`, clear of the steps.
+        let reach = (bulge - (start.x + end.x) * 0.125) / 0.75
         var arrow = Path()
         arrow.move(to: CGPoint(x: end.x - 5, y: end.y))
         arrow.addLine(to: CGPoint(x: end.x + 5, y: end.y - 5))
         arrow.addLine(to: CGPoint(x: end.x + 5, y: end.y + 5))
-        return curve(edge, start, CGPoint(x: bulge, y: start.y), CGPoint(x: bulge, y: end.y), end, arrow, in: workflow)
+        return curve(edge, start, CGPoint(x: reach, y: start.y), CGPoint(x: reach, y: end.y), end, arrow, in: workflow)
     }
 
     private func curve(_ edge: WorkflowEdge, _ start: CGPoint, _ c1: CGPoint, _ c2: CGPoint, _ end: CGPoint,

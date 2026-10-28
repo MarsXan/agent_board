@@ -4,6 +4,12 @@ A native macOS board for running a team of coding agents side by side: live Clau
 zoomable canvas, grouped into teams with roles, with live status from Claude's own hooks, a command bar you
 can talk to, a mission map, and an orchestrator that splits a request across the team.
 
+**Workflows** take that further: describe an idea and AgentBoard designs the team, the workflows and the first
+backlog, then runs every idea, feature and bug through editable workflows (spec, build, parallel reviews, an
+approver, your gates and the merge) with each step as a live console on the board.
+
+![Items](docs/images/items.png)
+
 ## Run it
 
 Requires macOS 14+, Xcode 26, [xcodegen](https://github.com/yonaskolb/XcodeGen) and Claude Code (`claude` on your shell's PATH).
@@ -55,6 +61,138 @@ To work in Xcode, run `xcodegen generate` and open the project. Xcode asks once 
 **Settings** (gear chip), for consoles started afterwards: which CLI new consoles run (Claude Code, Codex, Gemini CLI,
 or a shell), Claude's permission mode, and whether each new console gets its own git worktree.
 
+## Workflows
+
+### Quick start
+
+1. Open the project folder (folder chip or ⌘O).
+2. Type `/idea <what you want to build>` in the command bar, or press **Items › From an idea…**. The designer proposes
+   the components, the team and the workflows; review them and press **Save and Start**.
+   On a project that already has code, start with `/feature <description>` or `/bug <description>` instead.
+   The first time, AgentBoard offers to set up `.agentboard/` with the built-in agents and workflows.
+3. Each step runs as a console in the run's team box. When a run needs you, its card moves to **Needs you** and you get
+   a notification. Answer in the item's detail, or with `/factory approve`.
+
+### Modes
+
+| Mode | What it's for |
+|---|---|
+| **Board** (⌘1) | The consoles. Each run gets a team box with a console per step |
+| **Items** (⌘2) | Ideas, features, bugs and the rest on a board by status, with each run's steps, timeline, findings and gates |
+| **Workflows** (⌘3) | Edit workflows as a graph or as YAML, check them, and dry-run them by picking each step's verdict |
+| **Agents** (⌘4) | The team: each agent's model, effort, permission mode, tools, packs, verdicts and prompt; Project settings |
+
+![Workflow editor](docs/images/workflow.png)
+
+### The designer
+
+You describe the idea, tick the parts it needs (backend, admin dashboard, web app, game server, iOS, Android, Flutter,
+React Native, Kotlin Multiplatform, devops), and pick a quality bar and a model budget. One `claude -p` call with Opus at
+high effort and read-only tools, held to a JSON schema, proposes:
+
+- the components, with real check commands for their stack;
+- the team, with a model and effort per agent by how costly a mistake is in that role. Opus goes to the spec,
+  architecture, security and the approver, Sonnet to builders and routine reviews, and Haiku to triage and docs;
+- the idea, feature, bug, chore, release and hotfix workflows. Only parts the project has get reviewers, so there are
+  no UI reviewers without a UI;
+- a first backlog, ordered so foundations come first.
+
+A step that names an agent nobody defined gets the built-in one, and an invalid workflow is replaced by the built-in.
+The review screen lists every repair. A four-part design takes about 7 minutes and costs about $1.70 (the review shows
+both). Every reply is kept in `.agentboard/runs/designs/`, and **Reopen Last Design** opens the newest one without asking
+Claude again.
+
+![Designer](docs/images/designer.png)
+
+### Commands
+
+| Command | Does |
+|---|---|
+| `/feature`, `/bug`, `/chore`, `/release`, `/hotfix`, `/spike <text>` | Adds the item and starts its workflow |
+| `/idea <text>` | Opens the designer with the text |
+| `/factory status` | What every run is doing |
+| `/factory approve`, `reject`, `back [name][: note]` | Answers a run that waits for you; `back` sends it back with the note |
+| `/factory cancel [name]` | Stops a run and interrupts its consoles |
+
+### Files
+
+Everything lives in the project, so it can be reviewed and committed like code:
+
+```
+.agentboard/
+  project.yml          components and their checks, defaults, merge policy, packs, human-review paths
+  agents/<name>.md     one agent: model, effort, tools, permission, packs, verdicts; the body is its prompt
+  workflows/<id>.yml   steps and the edges between them
+  items/<id>.md        ideas, features, bugs…
+  runs/                run state, task files and kept designs (git-ignored)
+```
+
+A workflow's edges say which verdict goes where. The first condition that matches wins, and every edge with that
+condition fires, so one verdict can start parallel steps:
+
+```yaml
+id: feature
+for: [feature]
+start: spec
+nodes:
+  spec: { kind: agent, role: spec-writer }
+  build: { kind: agent, role: builder, session: resume }
+  security: { kind: agent, role: security-reviewer }
+  code: { kind: agent, role: code-reviewer }
+  reviews: { kind: join, title: Wait for all reviews }
+  approver: { kind: agent, role: approver }
+  needs-human: { kind: human, ask: "Approve to merge, send it back, or reject it." }
+  merge: { kind: git, action: merge }
+  done: { kind: end }
+edges:
+  - spec -> build
+  - build -> security, code
+  - security, code -> reviews
+  - { from: reviews, to: needs-human, when: any(escalate) }
+  - { from: reviews, to: build, when: any(changes), max: 2, exhausted: needs-human }
+  - { from: reviews, to: approver, when: all(pass) }
+  - { from: approver, to: merge, when: approve }
+  - { from: approver, to: needs-human, when: escalate }
+  - { from: needs-human, to: merge, when: approved }
+  - merge -> done
+```
+
+Step kinds: `agent` (a console running one agent), `join` (waits for parallel steps), `human` (waits for you), `check`
+(runs commands), `git` (merge, pull request, commit or tag), `workflow` (runs another workflow, or the backlog a planner
+made) and `end`.
+
+### How a run works
+
+- A run gets a branch `ab/<kind>/<slug>-<time>` and a worktree in `~/.agentboard/worktrees/<repo>/<run>`, made from
+  `main`.
+- An agent step starts a console running
+  `claude --agents '<the agent>' --agent <name> --model … --effort … --permission-mode … --plugin-dir …`.
+  It writes the step's task to a file, with the item, earlier steps, feedback to address and the verdict to end with.
+  The console gets one line: "Read your task in … and do it". Delivery is confirmed through Claude's hooks and retried.
+  The verdict JSON comes from the Stop hook, and a step that forgets it gets one reminder.
+- A step that works on one component passes at once, without a console, when the item lists the components it touches
+  and that one isn't among them. That keeps per-component builders and scoped reviewers fast.
+- Loops are bounded (`max`, then `exhausted`), and a verdict with no edge stops the run and asks you.
+- `merge` follows the project's policy. With `auto`, a repository with a GitHub remote gets a pull request through `gh`,
+  and any other repository gets a local merge, through a temporary worktree when your checkout isn't on `main`.
+  Changes that touch a human-review path (payments, auth, migrations, infrastructure…) wait for you first.
+- Runs survive a relaunch: the consoles resume their sessions and the steps carry on.
+- New projects default to Sonnet, medium effort and the `auto` permission mode for speed. Agents and single steps
+  override them.
+
+### Packs
+
+A pack is a Claude Code plugin folder. A step loads its agent's packs and the packs of the components it works on, as
+`--plugin-dir`. Their `bin/` folders go on PATH for consoles and checks, and the task lists them.
+
+[mobile-coding-agents](https://github.com/MarsXan/mobile-coding-agents) is picked up from where Claude Code installs it
+(`~/.claude/plugins/marketplaces/mobile-coding-agents`), or from **Project settings › Add mobile-coding-agents**:
+
+- mobile components get the core pack and their platform's pack;
+- the release workflow gets a release check per mobile component;
+- check steps offer `mobile verify` and `mobile risk`;
+- **Agents › Pack agents** adds the agents the packs ship, such as `mobile-reviewer`.
+
 ## How it works
 
 - Each tile is a real terminal ([SwiftTerm](https://github.com/migueldeicaza/SwiftTerm)) whose shell runs the agent in the
@@ -82,6 +220,19 @@ or a shell), Claude's permission mode, and whether each new console gets its own
 Every console is a full agent process (Claude Code uses about 190 MB of memory when idle), and every agent counts
 against your plan's usage limits.
 
+## Development
+
+```sh
+xcodebuild test -project AgentBoard.xcodeproj -scheme AgentBoard -derivedDataPath build \
+  -destination "platform=macOS,arch=$(uname -m)" -skipPackagePluginValidation -skipMacroValidation \
+  -only-testing:AgentBoardTests
+```
+
+The tests cover `AgentBoard/Workflow/Core` (models, files, rules, the engine, the designer's repairs and packs) without
+launching the app. `scripts/dev/` drives a second AgentBoard on a scratch board, so your own board is untouched:
+`test-instance.sh` opens it and prints its PID, `axtool` presses its buttons and fills its fields through Accessibility,
+`shot.sh` screenshots it, and `trust.exp` accepts Claude's folder-trust prompt in a test folder.
+
 ## Known limits
 
 - A Claude console reads as **Starting** until Claude's first hook arrives, which happens after you trust the folder.
@@ -89,3 +240,5 @@ against your plan's usage limits.
 - Interrupting a console yourself (Esc or ⌃C in it) is noticed; other ways of stopping Claude mid-turn show up as
   **Done** once Claude reports it has been idle for a minute.
 - Dictation uses macOS speech recognition in your system language, on the Mac when it supports that.
+- The workflow editor lays out large workflows (twenty steps and more) busily; drag steps where you want them.
+- An item that lists no components runs every component's steps.

@@ -44,8 +44,35 @@ final class ProjectWorkspace: ObservableObject {
 
     static func setUp(_ path: String) throws -> ProjectWorkspace {
         let files = ProjectFiles(root: URL(fileURLWithPath: path))
-        let contents = try files.setUp(name: files.root.lastPathComponent)
+        let isNew = !files.exists
+        var contents = try files.setUp(name: files.root.lastPathComponent)
+        if isNew, let detailed = detailMobileStacks(contents.config, root: files.root) {
+            try files.save(detailed)
+            contents.config = detailed
+        }
         return ProjectWorkspace(root: files.root, contents: contents)
+    }
+
+    /// Adds what mobile-coding-agents' `mobile detect` finds (SDK and OS versions, libraries) to each mobile
+    /// component's stack. Nil when the toolkit isn't installed or there's nothing to add.
+    private static func detailMobileStacks(_ config: ProjectConfig, root: URL) -> ProjectConfig? {
+        guard let toolkit = MobileToolkit.installedFolder, config.components.contains(where: { MobileToolkit.isMobile($0.kind) }) else {
+            return nil
+        }
+        let mobile = toolkit.appendingPathComponent("core/bin/mobile").path
+        var detailed = config
+        for index in detailed.components.indices where MobileToolkit.isMobile(detailed.components[index].kind) {
+            let folder = root.appendingPathComponent(detailed.components[index].path).standardizedFileURL.path
+            let result = ProcessRunner.run(mobile, ["detect", "--json", "--root", folder], in: folder,
+                                           environment: AgentLauncher.baseEnvironment(), timeout: 30)
+            guard result.succeeded, let data = result.output.data(using: .utf8),
+                  let report = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+            let facts = MobileToolkit.stackFacts(fromDetect: report, kind: detailed.components[index].kind)
+            guard !facts.isEmpty else { continue }
+            let stack = detailed.components[index].stack
+            detailed.components[index].stack = ([stack].filter { !$0.isEmpty } + facts).joined(separator: ", ")
+        }
+        return detailed == config ? nil : detailed
     }
 
     func reload() {

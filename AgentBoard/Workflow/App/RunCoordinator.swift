@@ -548,8 +548,11 @@ final class RunCoordinator: ObservableObject {
             .sorted { (order.firstIndex(of: $0.priority) ?? 9, $0.created) < (order.firstIndex(of: $1.priority) ?? 9, $1.created) }
         let childRuns = run.node(nodeID).childRuns.compactMap(self.run)
         let started = Set(childRuns.map(\.itemID))
+        // Items an earlier attempt already built count as done, so a retry builds only the rest.
+        let built = Set(children.filter { !started.contains($0.id) && latestRun(for: $0.id)?.status == .done }.map(\.id))
         let active = childRuns.filter { !$0.status.isFinished }
-        if active.count < max(1, node.parallel ?? 1), let next = children.first(where: { !started.contains($0.id) }) {
+        if active.count < max(1, node.parallel ?? 1),
+           let next = children.first(where: { !started.contains($0.id) && !built.contains($0.id) }) {
             do {
                 let child = try start(next, parentRun: runID)
                 update(runID) {
@@ -562,10 +565,10 @@ final class RunCoordinator: ObservableObject {
             }
             return
         }
-        guard active.isEmpty, children.allSatisfy({ started.contains($0.id) }) else { return }
-        let done = childRuns.filter { $0.status == .done }.count
-        let record = StepRecord(node: nodeID, round: run.node(nodeID).round, verdict: done == childRuns.count ? "pass" : "fail",
-                                summary: children.isEmpty ? "No backlog items" : "\(done) of \(childRuns.count) items done")
+        guard active.isEmpty, children.allSatisfy({ started.contains($0.id) || built.contains($0.id) }) else { return }
+        let done = childRuns.filter { $0.status == .done }.count + built.count
+        let record = StepRecord(node: nodeID, round: run.node(nodeID).round, verdict: done == children.count ? "pass" : "fail",
+                                summary: children.isEmpty ? "No backlog items" : "\(done) of \(children.count) items done")
         mutate(runID) { run, machine in machine.finish(record, in: &run) }
     }
 

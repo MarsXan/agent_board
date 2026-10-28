@@ -61,6 +61,20 @@ final class MobileToolkitTests: XCTestCase {
         XCTAssertEqual(components.map(\.kind), ["flutter", "backend"])
     }
 
+    func testStackFactsFromMobileDetect() throws {
+        let report = try XCTUnwrap(JSONSerialization.jsonObject(with: Data("""
+        {"platforms": ["flutter"], "flutter": {"root": ".", "dartSdk": "^3.12.2", "flutterSdk": null, "state": ["flutter_riverpod"],
+         "routing": ["go_router"], "persistence": [], "testing": ["mocktail"], "lints": ["flutter_lints"],
+         "iosDeploymentTarget": "13.0", "androidMinSdk": 24},
+         "android": {"minSdk": 26, "targetSdk": 35}}
+        """.utf8)) as? [String: Any])
+        XCTAssertEqual(MobileToolkit.stackFacts(fromDetect: report, kind: "flutter"),
+                       ["Dart ^3.12.2", "iOS 13.0+", "minSdk 24", "flutter_riverpod", "go_router", "mocktail"])
+        XCTAssertEqual(MobileToolkit.stackFacts(fromDetect: report, kind: "mobile-android"), ["minSdk 26", "targetSdk 35"])
+        XCTAssertEqual(MobileToolkit.stackFacts(fromDetect: report, kind: "mobile-ios"), [], "nothing reported for iOS")
+        XCTAssertEqual(MobileToolkit.stackFacts(fromDetect: report, kind: "backend"), [])
+    }
+
     func testCheckPresetsNameThePlatform() {
         XCTAssertEqual(MobileToolkit.checkPresets(for: "flutter").map(\.value),
                        ["mobile verify --level test --platform flutter", "mobile verify --level full --platform flutter", "mobile risk --fail-on block"])

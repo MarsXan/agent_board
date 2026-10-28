@@ -156,7 +156,11 @@ struct ItemsView: View {
                                      isSelected: selected == item.id)
                         }
                         .buttonStyle(.plain)
+                        // One button per card, even when the card holds a progress bar.
+                        .accessibilityElement(children: .ignore)
                         .accessibilityLabel(item.title)
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAction { selected = item.id }
                     }
                     if entries.isEmpty {
                         Text(column == .backlog ? "New items wait here until they start" : "Nothing here")
@@ -365,7 +369,10 @@ struct ItemDetailView: View {
 
     /// The workflow's steps in reading order, with where the run is.
     private func steps(_ run: RunState, _ workflow: WorkflowDefinition) -> some View {
-        let ordered = WorkflowLayout.readingOrder(workflow)
+        // End steps show only once a run reaches them.
+        let ordered = WorkflowLayout.readingOrder(workflow).filter { id in
+            workflow.node(id)?.kind != .end || run.node(id).status != .idle
+        }
         return VStack(alignment: .leading, spacing: 6) {
             Text("Steps").font(.system(size: 12, weight: .semibold))
             ForEach(ordered, id: \.self) { nodeID in
