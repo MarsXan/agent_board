@@ -72,6 +72,22 @@ enum VerdictParser {
     }
 }
 
+/// Agent steps that don't need a console for this item.
+enum StepSkip {
+    /// The record for a step that works on one component, when the item names the components it touches and
+    /// that one isn't among them. Components the project doesn't know are ignored, so a stale list never
+    /// skips everything.
+    static func record(for node: WorkflowNode, round: Int, item: WorkItem, role: AgentRole?,
+                       project: ProjectConfig) -> StepRecord? {
+        guard node.kind == .agent, let component = node.component else { return nil }
+        let touched = item.components.filter { project.component($0) != nil }
+        guard !touched.isEmpty, !touched.contains(component) else { return nil }
+        let verdict = node.verdicts(role: role).first { EdgeCondition.successVerdicts.contains($0) } ?? "pass"
+        return StepRecord(node: node.id, round: round, verdict: verdict,
+                          summary: "Skipped: this \(item.kind.rawValue) only touches \(touched.joined(separator: ", "))")
+    }
+}
+
 /// Writes the task an agent step reads, and the short messages typed into its console.
 enum StepPrompt {
     struct Context {
@@ -87,6 +103,8 @@ enum StepPrompt {
         var earlier: [String]
         /// Backlog items this item already has, as "kind: title".
         var backlog: [String] = []
+        /// Knowledge packs this step loads: name and folder.
+        var packs: [NamedValue] = []
     }
 
     static func task(_ context: Context) -> String {
@@ -115,6 +133,13 @@ enum StepPrompt {
                 if !component.checks.isEmpty { text += "; checks: " + component.checks.map { "`\($0.value)`" }.joined(separator: ", ") }
                 return text + ")"
             }.joined(separator: "; "))
+        }
+        if !context.packs.isEmpty {
+            lines.append("")
+            lines.append("## Knowledge packs")
+            lines.append("")
+            lines.append("Loaded as plugins for this session; their skills, agents and `bin/` tools are yours to use.")
+            lines += context.packs.map { "- \($0.name): `\($0.value)`" }
         }
         if !context.earlier.isEmpty {
             lines.append("")

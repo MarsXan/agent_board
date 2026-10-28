@@ -171,6 +171,31 @@ final class WorkflowEngineTests: XCTestCase {
         }
     }
 
+    func testStepsForUntouchedComponentsAreSkipped() throws {
+        var project = ProjectConfig(name: "Hokm")
+        project.components = [ProjectComponent(id: "backend", kind: "backend", path: "backend"),
+                              ProjectComponent(id: "dashboard", kind: "dashboard", path: "dashboard")]
+        var item = WorkItem(id: "i1", kind: .feature, title: "Bans page")
+        let builder = WorkflowNode(id: "build-backend", kind: .agent, role: "builder", component: "backend")
+        let skip = { (node: WorkflowNode, role: AgentRole?) in
+            StepSkip.record(for: node, round: 1, item: item, role: role, project: project)
+        }
+
+        XCTAssertNil(skip(builder, BuiltInRoles.role("builder")), "an item that names no components runs every step")
+        item.components = ["dashboard"]
+        let record = try XCTUnwrap(skip(builder, BuiltInRoles.role("builder")))
+        XCTAssertEqual(record.verdict, "pass")
+        XCTAssertEqual(record.node, "build-backend")
+        XCTAssertTrue(record.summary.contains("only touches dashboard"))
+        XCTAssertEqual(skip(WorkflowNode(id: "approve", kind: .agent, role: "approver", component: "backend"), BuiltInRoles.role("approver"))?.verdict,
+                       "approve", "the skip uses a success verdict the step can say")
+        XCTAssertNil(skip(WorkflowNode(id: "build-dashboard", kind: .agent, role: "builder", component: "dashboard"), nil))
+        XCTAssertNil(skip(WorkflowNode(id: "code", kind: .agent, role: "code-reviewer"), nil), "steps for every component run")
+        XCTAssertNil(skip(WorkflowNode(id: "checks", kind: .check, component: "backend"), nil), "only agent steps are skipped")
+        item.components = ["server"]
+        XCTAssertNil(skip(builder, nil), "components the project doesn't have don't skip anything")
+    }
+
     // MARK: Git and checks
 
     func testWorktreeCommitAndMerge() throws {

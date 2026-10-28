@@ -148,7 +148,8 @@ final class WorkflowDesignerTests: XCTestCase {
         let result = proposal(project: [
             "name": "",
             "components": [["id": "Game Server", "kind": "game-server", "path": "server", "stack": "Go",
-                            "checks": ["build": "go build ./...", "vet": "go vet ./...", "test": "go test ./...", "lint": "golangci-lint run"]],
+                            "checks": ["build": "go build ./...", "vet": "go vet ./...", "test": "go test ./...", "lint": "golangci-lint run",
+                                       "install": "go mod download"]],
                            ["id": "admin"],
                            ["kind": "web"]],
             "defaults": ["model": "opus", "effort": "high"],
@@ -158,7 +159,7 @@ final class WorkflowDesignerTests: XCTestCase {
         XCTAssertEqual(config.name, "Hokm", "an empty name falls back to the request's")
         XCTAssertEqual(config.idea, request.idea)
         XCTAssertEqual(config.components.map(\.id), ["game-server", "admin"], "a component without an id is skipped")
-        XCTAssertEqual(config.components[0].checks.map(\.name), ["test", "lint", "build", "vet"])
+        XCTAssertEqual(config.components[0].checks.map(\.name), ["install", "test", "lint", "build", "vet"], "installing comes first")
         XCTAssertEqual(config.components[0].path, "server")
         XCTAssertEqual(config.components[1].kind, "backend")
         XCTAssertEqual(config.components[1].path, "admin")

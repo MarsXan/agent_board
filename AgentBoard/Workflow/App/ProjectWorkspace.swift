@@ -141,6 +141,17 @@ final class ProjectWorkspace: ObservableObject {
         self.config = config
     }
 
+    /// Adds release checks for mobile components to a release workflow that's still the built-in one.
+    /// Returns true when it did.
+    @discardableResult
+    func addMobileReleaseChecks() throws -> Bool {
+        guard let release = try files.addMobileReleaseChecks(config, current: workflow("release")) else { return false }
+        workflows.removeAll { $0.id == release.id }
+        workflows.append(release)
+        workflows.sort { $0.id < $1.id }
+        return true
+    }
+
     /// Writes a design into the project: its components and defaults (keeping packs and the merge policy),
     /// its agents and workflows, and an idea item with the proposed backlog under it.
     @discardableResult
@@ -153,11 +164,16 @@ final class ProjectWorkspace: ObservableObject {
         merged.defaults.model = proposal.config.defaults.model ?? merged.defaults.model
         merged.defaults.effort = proposal.config.defaults.effort ?? merged.defaults.effort
         merged.humanReviewPaths = Array(Set(config.humanReviewPaths + proposal.config.humanReviewPaths)).sorted()
+        if let toolkit = MobileToolkit.installedFolder, merged.components.contains(where: { MobileToolkit.isMobile($0.kind) }),
+           !merged.packs.contains(where: { $0.name == "mobile-core" }) {
+            MobileToolkit.add(MobileToolkit.packs(in: toolkit), to: &merged)
+        }
+        MobileToolkit.assignPacks(&merged)
         try save(merged)
         for role in proposal.roles { try save(role) }
         for workflow in proposal.workflows { try save(workflow) }
-        let firstLine = idea.components(separatedBy: .newlines).first ?? idea
-        let item = try addItem(kind: .idea, title: String((firstLine.isEmpty ? merged.name : firstLine).prefix(80)), body: idea)
+        let title = WorkItem.title(from: idea)
+        let item = try addItem(kind: .idea, title: title.isEmpty ? merged.name : title, body: idea)
         for entry in proposal.backlog {
             try addItem(kind: entry.kind, title: entry.title, body: entry.body, priority: entry.priority,
                         components: entry.components, parent: item.id)

@@ -27,8 +27,17 @@ struct WorkflowsView: View {
             WorkflowInspector(editor: editor, workspace: workspace, board: board).frame(width: 330)
         }
         .onAppear {
+            if let focus = board.focusWorkflow {
+                selectedID = focus
+                board.focusWorkflow = nil
+            }
             if selectedID == nil { selectedID = workspace.workflows.first { $0.id == "feature" }?.id ?? workspace.workflows.first?.id }
             open(selectedID)
+        }
+        .onChange(of: board.focusWorkflow) { _, id in
+            guard let id else { return }
+            board.focusWorkflow = nil
+            select(id)
         }
     }
 
@@ -230,19 +239,26 @@ struct WorkflowCanvas: View {
     var body: some View {
         if let workflow = editor.workflow {
             let extent = canvasSize(workflow)
+            let start = workflow.node(workflow.start).map(editor.point(of:)) ?? .zero
+            ScrollViewReader { proxy in
             ScrollView([.horizontal, .vertical]) {
                 ZStack(alignment: .topLeading) {
                     Color.clear
                         .contentShape(Rectangle())
                         .onTapGesture { editor.selection = nil }
+                    // Where the view opens: just above the start step, which wide rows can push far from the left.
+                    Color.clear.frame(width: 1, height: 1).id(Self.startAnchor)
+                        .position(x: start.x, y: max(1, start.y - size.height / 2 - 40))
                     Canvas { context, _ in draw(workflow, in: &context) }
                         .allowsHitTesting(false)
                     ForEach(workflow.nodes) { node in
                         nodeView(node, workflow: workflow)
                     }
                     // Labels go on top, so a step never hides an edge's condition.
-                    ForEach(edgeLayouts(workflow), id: \.edge.id) { layout in
-                        edgeLabel(layout).position(layout.mid)
+                    let layouts = edgeLayouts(workflow)
+                    let spots = labelSpots(layouts)
+                    ForEach(layouts, id: \.edge.id) { layout in
+                        edgeLabel(layout).position(spots[layout.edge.id] ?? layout.mid)
                     }
                 }
                 .frame(width: extent.width, height: extent.height, alignment: .topLeading)
@@ -251,8 +267,13 @@ struct WorkflowCanvas: View {
             .focusable()
             .focusEffectDisabled()
             .onDeleteCommand { editor.deleteSelection() }
+            .onAppear { DispatchQueue.main.async { proxy.scrollTo(Self.startAnchor, anchor: .top) } }
+            .onChange(of: editor.originalID) { _, _ in DispatchQueue.main.async { proxy.scrollTo(Self.startAnchor, anchor: .top) } }
+            }
         }
     }
+
+    private static let startAnchor = "workflow-start"
 
     private func canvasSize(_ workflow: WorkflowDefinition) -> CGSize {
         let maxX = workflow.nodes.map { $0.x ?? 0 }.max() ?? 0
@@ -334,16 +355,30 @@ struct WorkflowCanvas: View {
         return layouts
     }
 
-    /// From the bottom of one step to the top of a step below it.
+    /// From the bottom of one step to the top of a step below it, bending around steps on rows in between.
     private func downward(_ edge: WorkflowEdge, from a: CGPoint, to b: CGPoint, in workflow: WorkflowDefinition) -> EdgeLayout {
         let start = CGPoint(x: a.x, y: a.y + size.height / 2 + 6)
         let end = CGPoint(x: b.x, y: b.y - size.height / 2 - 5)
-        let dy = (end.y - start.y) / 2
         var arrow = Path()
         arrow.move(to: CGPoint(x: end.x, y: end.y + 5))
         arrow.addLine(to: CGPoint(x: end.x - 5, y: end.y - 4))
         arrow.addLine(to: CGPoint(x: end.x + 5, y: end.y - 4))
-        return curve(edge, start, CGPoint(x: start.x, y: start.y + dy), CGPoint(x: end.x, y: end.y - dy), end, arrow, in: workflow)
+        let top: CGFloat = a.y + size.height / 2, bottom: CGFloat = b.y - size.height / 2
+        let leftEdge: CGFloat = min(start.x, end.x) - 12 - size.width / 2
+        let rightEdge: CGFloat = max(start.x, end.x) + 12 + size.width / 2
+        let blocking: [CGFloat] = workflow.nodes.map { editor.point(of: $0) }
+            .filter { (point: CGPoint) -> Bool in point.y > top && point.y < bottom && point.x > leftEdge && point.x < rightEdge }
+            .map(\.x)
+        guard let leftmost = blocking.min(), let rightmost = blocking.max() else {
+            let dy = (end.y - start.y) / 2
+            return curve(edge, start, CGPoint(x: start.x, y: start.y + dy), CGPoint(x: end.x, y: end.y - dy), end, arrow, in: workflow)
+        }
+        let left = leftmost - size.width / 2 - 28, right = rightmost + size.width / 2 + 28
+        let middle = (start.x + end.x) / 2
+        let side = abs(left - middle) <= abs(right - middle) ? left : right
+        // Control points that put the curve's middle, where its label sits, at `side`.
+        let reach = (side - (start.x + end.x) * 0.125) / 0.75
+        return curve(edge, start, CGPoint(x: reach, y: start.y + 40), CGPoint(x: reach, y: end.y - 40), end, arrow, in: workflow)
     }
 
     /// Between steps on the same row, from the facing sides.
@@ -412,6 +447,28 @@ struct WorkflowCanvas: View {
         }
     }
 
+    private static func labelText(_ edge: WorkflowEdge) -> String {
+        (edge.label ?? edge.when ?? "") + (edge.max.map { " ≤\($0)" } ?? "")
+    }
+
+    /// Where each label goes: the middle of its edge, moved down past any label already placed there.
+    private func labelSpots(_ layouts: [EdgeLayout]) -> [UUID: CGPoint] {
+        var placed: [CGRect] = []
+        var spots: [UUID: CGPoint] = [:]
+        for layout in layouts {
+            let width = CGFloat(Self.labelText(layout.edge).count) * 6 + 16
+            var frame = CGRect(x: layout.mid.x - width / 2, y: layout.mid.y - 9, width: width, height: 18)
+            var tries = 0
+            while tries < 6, let overlap = placed.first(where: { $0.intersects(frame) }) {
+                frame.origin.y = overlap.maxY + 3
+                tries += 1
+            }
+            placed.append(frame)
+            spots[layout.edge.id] = CGPoint(x: frame.midX, y: frame.midY)
+        }
+        return spots
+    }
+
     private func edgeLabel(_ layout: EdgeLayout) -> some View {
         let edge = layout.edge
         let text = edge.label ?? edge.when ?? ""
@@ -421,7 +478,7 @@ struct WorkflowCanvas: View {
                 if text.isEmpty {
                     Circle().fill(layout.color).frame(width: 8, height: 8)
                 } else {
-                    Text(text + (edge.max.map { " ≤\($0)" } ?? ""))
+                    Text(Self.labelText(edge))
                         .font(.system(size: 10, weight: .medium))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
@@ -737,6 +794,19 @@ struct WorkflowInspector: View {
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.white.opacity(0.12)))
                     Text("Empty runs each component's test, lint and build commands from Project settings.")
                         .font(.system(size: 10)).foregroundStyle(.secondary)
+                }
+                if let kind = workspace.config.component(node.component)?.kind, MobileToolkit.isMobile(kind),
+                   workspace.config.packs.contains(where: { $0.name == "mobile-core" }) {
+                    Menu("Add a mobile-coding-agents check") {
+                        ForEach(MobileToolkit.checkPresets(for: kind)) { preset in
+                            Button(preset.name) {
+                                update(node.id) { if !$0.run.contains(preset.value) { $0.run.append(preset.value) } }
+                            }
+                        }
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .font(.system(size: 11))
                 }
             case .git:
                 Picker("Action", selection: Binding(get: { editor.workflow?.node(node.id)?.action ?? .merge }, set: { value in update(node.id) { $0.action = value } })) {

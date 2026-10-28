@@ -164,16 +164,15 @@ final class RunCoordinator: ObservableObject {
             if let model { definition["model"] = model }
             agentsJSON = (try? JSONSerialization.data(withJSONObject: [role.name: definition])).flatMap { String(data: $0, encoding: .utf8) }
         }
-        let packs = (role?.packs ?? []) + (config.component(node.component)?.packs ?? [])
-        let pluginDirs = packs.compactMap { name in config.packs.first { $0.name == name }?.value }
-            .map { ($0 as NSString).expandingTildeInPath }
+        let pluginDirs = KnowledgePacks.folders(role: role, component: config.component(node.component), in: config).map(\.value)
         let stepTitle = WorkflowMachine(workflow: workflow, roles: workspace.roles).title(node)
         return AgentLauncher.LaunchSpec(
             kind: .claude, sessionID: tile.sessionID,
             systemPrompt: StepPrompt.identity(stepTitle: stepTitle, item: item, workflow: workflow),
             permissionMode: node.settings.permission ?? role?.permission ?? config.defaults.permission,
             model: model, effort: node.settings.effort ?? role?.effort ?? config.defaults.effort,
-            agentsJSON: agentsJSON, agentName: role?.name, pluginDirs: pluginDirs, addDirs: [folder(runID).path])
+            agentsJSON: agentsJSON, agentName: role?.name, pluginDirs: pluginDirs,
+            pathAdditions: KnowledgePacks.binFolders(pluginDirs), addDirs: [folder(runID).path])
     }
 
     // MARK: Changing runs
@@ -226,6 +225,11 @@ final class RunCoordinator: ObservableObject {
     private func startAgent(_ runID: String, _ nodeID: String) {
         guard let board, let run = run(runID), let workflow = workspace.workflow(run.workflowID),
               let node = workflow.node(nodeID), let item = workspace.item(run.itemID) else { return }
+        if let skipped = StepSkip.record(for: node, round: run.node(nodeID).round, item: item,
+                                         role: workspace.role(node.role), project: workspace.config) {
+            mutate(runID) { run, machine in machine.finish(skipped, in: &run) }
+            return
+        }
         let busy = runs.reduce(0) { total, other in
             let workflow = workspace.workflow(other.workflowID)
             return total + other.nodes.filter { id, state in
@@ -259,9 +263,11 @@ final class RunCoordinator: ObservableObject {
             "\(workflow.node(record.node).map(machine.title) ?? record.node) (\(record.verdict)\(record.round > 1 ? ", round \(record.round)" : "")): \(record.summary)"
         }
         let backlog = workspace.items.filter { $0.parent == item.id }.map { "\($0.kind.rawValue): \($0.title)" }
+        let packs = KnowledgePacks.folders(role: workspace.role(node.role), component: workspace.config.component(node.component),
+                                           in: workspace.config)
         let context = StepPrompt.Context(project: workspace.config, item: item, workflow: workflow, node: node,
                                          role: workspace.role(node.role), run: current, stepTitle: stepTitle,
-                                         workdir: workdir, earlier: earlier, backlog: backlog)
+                                         workdir: workdir, earlier: earlier, backlog: backlog, packs: packs)
         let file = taskFile(runID, nodeID, round: state.round)
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -430,7 +436,9 @@ final class RunCoordinator: ObservableObject {
             return
         }
         let round = run.node(nodeID).round
-        let environment = AgentLauncher.baseEnvironment()
+        var environment = AgentLauncher.baseEnvironment()
+        let packBins = KnowledgePacks.binFolders(workspace.config.packs.map(\.value))
+        environment["PATH"] = KnowledgePacks.path(environment["PATH"], adding: packBins)
         let shell = AgentLauncher.shell
         DispatchQueue.global(qos: .userInitiated).async {
             let result = CheckRunner.run(commands, shell: shell, environment: environment)

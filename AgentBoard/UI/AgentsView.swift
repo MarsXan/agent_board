@@ -57,6 +57,11 @@ struct AgentsView: View {
             Button(action: importAgents) { Label("Import…", systemImage: "square.and.arrow.down") }
                 .buttonStyle(ChipButtonStyle())
                 .help("Import Claude Code agent files, for example from ~/.claude/agents or mobile-coding-agents")
+            if !packAgents.isEmpty {
+                Button(action: importPackAgents) { Label("Pack agents (\(packAgents.count))", systemImage: "shippingbox") }
+                    .buttonStyle(ChipButtonStyle())
+                    .help("Add the agents your packs ship: " + packAgents.map(\.name).joined(separator: ", "))
+            }
             Button {
                 draft = AgentRole(name: "new-agent", description: "", prompt: "You …")
                 originalName = nil
@@ -137,6 +142,17 @@ struct AgentsView: View {
             draft = nil
             originalName = nil
         }
+    }
+
+    /// Agents the project's packs ship that aren't in the roster yet.
+    private var packAgents: [AgentRole] {
+        workspace.config.packs.flatMap(KnowledgePacks.agents).filter { workspace.role($0.name) == nil }
+    }
+
+    private func importPackAgents() {
+        let agents = packAgents
+        let saved = agents.filter { (try? workspace.save($0)) != nil }
+        board.showToast("Added \(saved.map(\.name).joined(separator: ", "))")
     }
 
     private func importAgents() {
@@ -357,6 +373,9 @@ struct ProjectSettingsSheet: View {
                 Button("Save") {
                     do {
                         try workspace.save(config)
+                        if try workspace.addMobileReleaseChecks() {
+                            board.showToast("The release workflow now runs the mobile release check first")
+                        }
                         dismiss()
                     } catch {
                         board.showToast("Couldn't save: \(error.localizedDescription)")
@@ -478,11 +497,16 @@ struct ProjectSettingsSheet: View {
                     guard let folder = chooseFolder("Choose a Claude Code plugin folder") else { return }
                     addPack(name: Slug.make(folder.lastPathComponent), path: folder.path)
                 }
-                Button("Add mobile-coding-agents…") {
-                    guard let folder = chooseFolder("Choose your mobile-coding-agents checkout") else { return }
-                    addToolkit(folder)
+                Button(MobileToolkit.installedFolder == nil ? "Add mobile-coding-agents…" : "Add mobile-coding-agents") {
+                    if let installed = MobileToolkit.installedFolder {
+                        addToolkit(installed)
+                    } else if let folder = chooseFolder("Choose your mobile-coding-agents checkout") {
+                        addToolkit(folder)
+                    }
                 }
-                .help("Adds the core pack and every platform pack in the toolkit")
+                .help("Adds the core pack and every platform pack in the toolkit"
+                      + (MobileToolkit.installedFolder.map { " installed at \(($0.path as NSString).abbreviatingWithTildeInPath)" } ?? "")
+                      + ", and gives each mobile component its own")
             }
         }
     }
@@ -496,17 +520,12 @@ struct ProjectSettingsSheet: View {
         }
     }
 
-    /// Every subfolder with a `.claude-plugin/plugin.json` becomes a pack named "mobile-<folder>".
+    /// Every subfolder with a `.claude-plugin/plugin.json` becomes a pack named "mobile-<folder>", and mobile
+    /// components get the core pack and their platform's.
     private func addToolkit(_ folder: URL) {
-        let children = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        var added: [String] = []
-        for child in children.sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
-        where FileManager.default.fileExists(atPath: child.appendingPathComponent(".claude-plugin/plugin.json").path) {
-            let name = "mobile-" + Slug.make(child.lastPathComponent)
-            addPack(name: name, path: child.path)
-            added.append(name)
-        }
-        board.showToast(added.isEmpty ? "No plugin folders found there" : "Added \(added.joined(separator: ", "))")
+        let packs = MobileToolkit.packs(in: folder)
+        MobileToolkit.add(packs, to: &config)
+        board.showToast(packs.isEmpty ? "No plugin folders found there" : "Added \(packs.map(\.name).joined(separator: ", "))")
     }
 
     private func chooseFolder(_ message: String) -> URL? {

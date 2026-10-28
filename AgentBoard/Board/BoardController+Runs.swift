@@ -123,10 +123,9 @@ extension BoardController {
             return
         }
         withWorkspace { [weak self] workspace in
-            let firstLine = text.components(separatedBy: .newlines).first ?? text
-            let title = String(firstLine.prefix(80))
+            let title = WorkItem.title(from: text)
             do {
-                let item = try workspace.addItem(kind: kind, title: title, body: text.count > title.count ? text : "")
+                let item = try workspace.addItem(kind: kind, title: title, body: text.trimmingCharacters(in: .whitespacesAndNewlines) == title ? "" : text)
                 self?.startRun(item)
             } catch {
                 self?.showToast("Couldn't add the \(kind.rawValue): \(error.localizedDescription)")

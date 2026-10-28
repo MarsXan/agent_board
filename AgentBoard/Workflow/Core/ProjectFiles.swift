@@ -95,6 +95,9 @@ struct ProjectFiles {
         if !exists {
             var config = ProjectConfig(name: name)
             config.components = ComponentDetector.detect(in: root)
+            if let toolkit = MobileToolkit.installedFolder, config.components.contains(where: { MobileToolkit.isMobile($0.kind) }) {
+                MobileToolkit.add(MobileToolkit.packs(in: toolkit), to: &config)
+            }
             try save(config)
         }
         for role in BuiltInRoles.files {
@@ -104,7 +107,24 @@ struct ProjectFiles {
             try writeIfMissing(workflow.text, to: workflowsFolder.appendingPathComponent("\(workflow.id).yml"))
         }
         try ignoreRuns()
+        let release = workflowsFolder.appendingPathComponent("release.yml")
+        if let config = try? ProjectCodec.decode(String(contentsOf: configURL, encoding: .utf8)),
+           let text = try? String(contentsOf: release, encoding: .utf8) {
+            try addMobileReleaseChecks(config, current: try? WorkflowCodec.decode(text, fileName: "release.yml"))
+        }
         return try load()
+    }
+
+    /// Swaps a release workflow that's still the built-in one for the version with mobile release checks, when
+    /// the project has mobile components and the toolkit's core pack. Returns the new workflow, or nil.
+    @discardableResult
+    func addMobileReleaseChecks(_ config: ProjectConfig, current: WorkflowDefinition?) throws -> WorkflowDefinition? {
+        guard let current, let builtIn = BuiltInWorkflows.all.first(where: { $0.id == "release" }), current == builtIn,
+              config.packs.contains(where: { $0.name == "mobile-core" }) else { return nil }
+        let release = MobileToolkit.releaseWorkflow(builtIn, components: config.components)
+        guard release != builtIn else { return nil }
+        try save(release)
+        return release
     }
 
     /// Adds `.agentboard/runs/` to the project's .gitignore.

@@ -96,6 +96,8 @@ enum AgentLauncher {
         var agentsJSON: String? = nil
         var agentName: String? = nil
         var pluginDirs: [String] = []
+        /// Folders to put in front of PATH, such as the packs' `bin` folders.
+        var pathAdditions: [String] = []
         /// Folders outside the working directory the session may read, such as the run's task files.
         var addDirs: [String] = []
     }
@@ -119,7 +121,10 @@ enum AgentLauncher {
             if let prompt = spec.systemPrompt, !prompt.isEmpty { arguments += ["--append-system-prompt", prompt] }
             if let mode = spec.permissionMode { arguments += ["--permission-mode", mode] }
         }
-        let run = arguments.map(quoted).joined(separator: " ")
+        var run = arguments.map(quoted).joined(separator: " ")
+        if !spec.pathAdditions.isEmpty {
+            run = "PATH=\(quoted(spec.pathAdditions.joined(separator: ":")))\":$PATH\" " + run
+        }
         let missing = "printf '\\033[33m\(command) was not found on PATH. Install it, then restart this console.\\033[0m\\n'"
         let reportExit = "\(quoted(HookBridge.shared.reporterPath)) exited </dev/null"
         return "if command -v \(command) >/dev/null 2>&1; then \(run); else \(missing); fi; \(reportExit); \(shellCommand)"

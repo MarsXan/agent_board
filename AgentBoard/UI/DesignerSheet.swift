@@ -12,6 +12,8 @@ final class DesignerModel: ObservableObject {
     @Published private(set) var started: Date?
     @Published private(set) var proposal: DesignProposal?
     @Published private(set) var failure: String?
+    /// How long the design took and what it cost, when claude reported it.
+    @Published private(set) var stats: String?
     private var process: Process?
 
     init(idea: String = "") {
@@ -24,11 +26,16 @@ final class DesignerModel: ObservableObject {
         ("Kotlin Multiplatform", "kmp"), ("DevOps", "devops"),
     ]
 
-    func design(for workspace: ProjectWorkspace) {
+    private func request(for workspace: ProjectWorkspace) -> DesignRequest {
         let existing = workspace.config.components.isEmpty ? ComponentDetector.detect(in: workspace.root) : workspace.config.components
-        let request = DesignRequest(projectName: workspace.config.name, idea: idea.trimmingCharacters(in: .whitespacesAndNewlines),
-                                    parts: Self.partChoices.map(\.kind).filter(parts.contains), stack: stack,
-                                    quality: quality, budget: budget, existing: existing)
+        return DesignRequest(projectName: workspace.config.name, idea: idea.trimmingCharacters(in: .whitespacesAndNewlines),
+                             parts: Self.partChoices.map(\.kind).filter(parts.contains), stack: stack,
+                             quality: quality, budget: budget, existing: existing,
+                             mobileToolkit: MobileToolkit.installedFolder != nil || workspace.config.packs.contains { $0.name == "mobile-core" })
+    }
+
+    func design(for workspace: ProjectWorkspace) {
+        let request = request(for: workspace)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         process.arguments = ["claude", "-p", WorkflowDesigner.prompt(request), "--output-format", "json",
@@ -41,25 +48,83 @@ final class DesignerModel: ObservableObject {
         started = Date()
         failure = nil
         proposal = nil
+        stats = nil
+        let designs = Self.designsFolder(workspace)
 
         DispatchQueue.global(qos: .userInitiated).async {
             let output = ProcessRunner.run(process, timeout: 900)
+            Self.keep(output.output, in: designs)
             DispatchQueue.main.async {
                 guard self.process === process else { return }
                 self.process = nil
                 self.isDesigning = false
-                guard let data = output.output.data(using: .utf8),
-                      let wrapper = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                    self.failure = output.status == -2 ? "The designer took too long" : (output.error.isEmpty ? "claude returned nothing usable" : output.error)
-                    return
+                if output.status == -2 {
+                    self.failure = "The designer took too long (15 minutes)"
+                } else {
+                    self.read(output.output, request: request, otherwise: output.combined)
                 }
-                guard let design = wrapper["structured_output"] as? [String: Any] else {
-                    self.failure = (wrapper["result"] as? String).map { "The design came back without its structure: \($0.prefix(300))" } ?? "The design came back empty"
-                    return
-                }
-                self.proposal = WorkflowDesigner.proposal(from: design, request: request)
             }
         }
+    }
+
+    /// Opens a design kept from an earlier run, without asking claude again.
+    func reopen(_ url: URL, for workspace: ProjectWorkspace) {
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else {
+            failure = "Couldn't read \(url.lastPathComponent)"
+            return
+        }
+        failure = nil
+        read(text, request: request(for: workspace), otherwise: "")
+    }
+
+    /// Turns claude's JSON reply into a proposal, or says why it can't.
+    private func read(_ text: String, request: DesignRequest, otherwise output: String) {
+        guard let data = text.data(using: .utf8),
+              let wrapper = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            failure = "The designer failed: \(output.isEmpty ? "claude returned nothing" : String(output.prefix(400)))"
+            return
+        }
+        stats = Self.stats(wrapper)
+        if wrapper["is_error"] as? Bool == true {
+            failure = "The designer failed: \((wrapper["result"] as? String).map { String($0.prefix(400)) } ?? "no details")"
+            return
+        }
+        guard let design = wrapper["structured_output"] as? [String: Any] else {
+            failure = (wrapper["result"] as? String).map { "The design came back without its structure: \($0.prefix(300))" } ?? "The design came back empty"
+            return
+        }
+        if idea.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            idea = (design["project"] as? [String: Any])?["idea"] as? String ?? ""
+        }
+        proposal = WorkflowDesigner.proposal(from: design, request: request)
+    }
+
+    static func designsFolder(_ workspace: ProjectWorkspace) -> URL {
+        workspace.files.runsFolder.appendingPathComponent("designs", isDirectory: true)
+    }
+
+    /// The newest design kept for this project.
+    static func lastDesign(in workspace: ProjectWorkspace) -> URL? {
+        let files = (try? FileManager.default.contentsOfDirectory(at: designsFolder(workspace), includingPropertiesForKeys: nil)) ?? []
+        return files.filter { $0.pathExtension == "json" }.max { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    /// Keeps claude's raw reply in `.agentboard/runs/designs/` (git-ignored), to look into or apply again.
+    private nonisolated static func keep(_ output: String, in folder: URL) {
+        guard !output.isEmpty else { return }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? output.write(to: folder.appendingPathComponent("design-\(formatter.string(from: Date())).json"), atomically: true, encoding: .utf8)
+    }
+
+    /// "Designed in 2 min 14 s for $1.92"
+    private static func stats(_ wrapper: [String: Any]) -> String? {
+        guard let milliseconds = (wrapper["duration_ms"] as? NSNumber)?.intValue else { return nil }
+        let seconds = milliseconds / 1000
+        var text = "Designed in " + (seconds >= 60 ? "\(seconds / 60) min \(seconds % 60) s" : "\(seconds) s")
+        if let cost = (wrapper["total_cost_usd"] as? NSNumber)?.doubleValue { text += String(format: " for $%.2f", cost) }
+        return text
     }
 
     func cancel() {
@@ -92,7 +157,9 @@ struct DesignerSheet: View {
             HStack {
                 Label("New project from an idea", systemImage: "lightbulb").font(.title3.weight(.semibold))
                 Spacer()
-                Text(workspace.root.path).font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary).lineLimit(1)
+                Text((workspace.root.path as NSString).abbreviatingWithTildeInPath)
+                    .font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary)
+                    .lineLimit(1).truncationMode(.head)
             }
             .padding(18)
             Divider()
@@ -217,6 +284,9 @@ struct DesignerSheet: View {
     private func review(_ proposal: DesignProposal) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                if let stats = model.stats {
+                    Text(stats).font(.system(size: 11)).foregroundStyle(.tertiary)
+                }
                 if !proposal.notes.isEmpty {
                     Text(proposal.notes).font(.system(size: 12)).foregroundStyle(.secondary).textSelection(.enabled)
                 }
@@ -281,11 +351,28 @@ struct DesignerSheet: View {
                         }
                     }
                 }
-                Text("Saving writes these into .agentboard/ (existing files with the same names are replaced) and adds the idea with its backlog to Items. You can edit everything afterwards.")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                Text(saveNote(proposal)).font(.system(size: 11)).foregroundStyle(.secondary)
             }
             .padding(20)
         }
+    }
+
+    /// What Save does, naming the files you changed that it would overwrite.
+    private func saveNote(_ proposal: DesignProposal) -> String {
+        let roles = proposal.roles.filter { role in
+            guard let current = workspace.role(role.name) else { return false }
+            return current != role && current != BuiltInRoles.role(role.name)
+        }.map { "agents/\($0.name).md" }
+        let workflows = proposal.workflows.filter { workflow in
+            guard let current = workspace.workflow(workflow.id) else { return false }
+            return current != workflow && current != BuiltInWorkflows.all.first { $0.id == workflow.id }
+        }.map { "workflows/\($0.id).yml" }
+        let replaced = roles + workflows
+        var note = "Saving writes the design into .agentboard/ and adds the idea with its backlog to Items. You can edit everything afterwards."
+        if !replaced.isEmpty {
+            note += " It replaces \(replaced.count) file\(replaced.count == 1 ? "" : "s") you changed: \(replaced.joined(separator: ", "))."
+        }
+        return note
     }
 
     private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
@@ -301,6 +388,9 @@ struct DesignerSheet: View {
         HStack {
             if model.proposal != nil {
                 Button("Change the Idea") { model.startOver() }
+            } else if !model.isDesigning, let last = DesignerModel.lastDesign(in: workspace) {
+                Button("Reopen Last Design") { model.reopen(last, for: workspace) }
+                    .help("Opens the design from \(last.deletingPathExtension().lastPathComponent) without asking Claude again")
             }
             Spacer()
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -319,12 +409,14 @@ struct DesignerSheet: View {
 
     private func save(_ proposal: DesignProposal, start: Bool) {
         do {
-            let item = try workspace.apply(proposal, idea: model.idea.trimmingCharacters(in: .whitespacesAndNewlines))
+            let idea = model.idea.trimmingCharacters(in: .whitespacesAndNewlines)
+            let item = try workspace.apply(proposal, idea: idea.isEmpty ? proposal.config.idea : idea)
             dismiss()
             if start {
                 board.startRun(item)
                 board.mode = .items
             } else {
+                board.focusWorkflow = proposal.workflows.first { $0.id == "idea" }?.id
                 board.mode = .workflows
                 board.showToast("Saved the design: \(proposal.roles.count) agents, \(proposal.workflows.count) workflows, \(proposal.backlog.count) backlog items")
             }

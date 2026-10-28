@@ -13,6 +13,8 @@ struct DesignRequest {
     var budget = "balanced"
     /// Components already in the project folder.
     var existing: [ProjectComponent] = []
+    /// mobile-coding-agents is installed or already in the project's packs.
+    var mobileToolkit = false
 }
 
 /// The designer's proposal, turned into AgentBoard files and checked.
@@ -85,6 +87,16 @@ enum WorkflowDesigner {
             ? "The project folder has no code yet; put each component in its own sub-folder (a monorepo)."
             : "The project folder already has: " + request.existing.map { "\($0.id) (\($0.kind) at \($0.path), \($0.stack))" }.joined(separator: "; ")
                 + ". Keep their ids and paths, and read their files if you need to."
+        let mayBeMobile = request.parts.isEmpty || request.parts.contains(where: MobileToolkit.isMobile)
+            || request.existing.contains { MobileToolkit.isMobile($0.kind) }
+        let toolkit = request.mobileToolkit && mayBeMobile ? """
+
+            The mobile-coding-agents toolkit is installed: mobile components load its core pack and their platform's \
+            pack, and its `mobile` CLI is on PATH. Use `mobile verify --level test --platform <ios|android|flutter|\
+            react-native|kotlin-multiplatform>` as a mobile component's test check, and in the release workflow give \
+            each mobile component a release-manager step, with that component, that follows the pack's release-check \
+            skill (skills/release-check/SKILL.md in the mobile-core pack) before the full checks.
+            """ : ""
         let roles = BuiltInRoles.all.map { role in
             "- \(role.name) (\(role.model ?? "default"), \(role.effort ?? "default")\(role.isReadOnly ? ", read-only" : "")): \(role.description) Verdicts: \(role.verdicts.joined(separator: ", "))."
         }.joined(separator: "\n")
@@ -101,7 +113,7 @@ enum WorkflowDesigner {
         Stack hints: \(request.stack.isEmpty ? "choose proven, mainstream technology that fits the idea" : request.stack)
         Quality bar: \(quality)
         Model budget: \(budget)
-        \(existing)
+        \(existing)\(toolkit)
 
         ## How AgentBoard works
         - A workflow is a graph of nodes and edges. Node kinds:
@@ -116,6 +128,9 @@ enum WorkflowDesigner {
         max (how often the edge may be taken) and exhausted (where to go after that). No `when` means ok, or always into a join. \
         After a node finishes, the first condition in edge order that matches wins, and every edge with that same condition \
         fires in parallel; so put escalation edges before change edges.
+        - An agent step with a `component` is skipped (it passes at once, without a session) when the item lists the \
+        components it touches and that one isn't among them. So give per-component builders and scoped reviewers their \
+        component, and give every backlog item the components it touches; steps for untouched parts then cost nothing.
         - Every loop needs a max on one of its edges, or must pass through a human node.
         - Success verdicts are pass, approve, approved and confirmed.
         - Roles have a kebab-case name, a description, a model, an effort, readOnly (true for reviewers and approvers), \
@@ -236,7 +251,7 @@ enum WorkflowDesigner {
     }
 
     private static func order(_ check: String) -> Int {
-        ["test", "lint", "typecheck", "build"].firstIndex(of: check) ?? 9
+        ["install", "setup", "bootstrap", "test", "lint", "typecheck", "build"].firstIndex(of: check) ?? 9
     }
 
     private static func workflow(from entry: [String: Any]) -> WorkflowDefinition? {

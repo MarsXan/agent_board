@@ -193,6 +193,17 @@ final class WorkflowFilesTests: XCTestCase {
         XCTAssertEqual(gitignore.components(separatedBy: ".agentboard/runs/").count, 2, "the ignore entry is added once")
     }
 
+    func testTitlesFromFreeText() {
+        let idea = "Hokm, the four-player Persian trick-taking card game: a real-time game server with matchmaking, rooms and ranked play"
+        XCTAssertEqual(WorkItem.title(from: idea), "Hokm, the four-player Persian trick-taking card game")
+        XCTAssertEqual(WorkItem.title(from: "\n  Fix the login button  \nMore detail"), "Fix the login button")
+        let long = String(repeating: "word ", count: 30)
+        let title = WorkItem.title(from: long)
+        XCTAssertTrue(title.count <= 80)
+        XCTAssertTrue(title.hasSuffix("word…"), title)
+        XCTAssertEqual(WorkItem.title(from: "Short: one"), "Short: one", "short text stays whole")
+    }
+
     func testNewItemIDsAreUnique() {
         let date = Date(timeIntervalSince1970: 1_800_000_000)
         let first = ProjectFiles.newItemID(title: "Ranked rooms!", existing: [], date: date)

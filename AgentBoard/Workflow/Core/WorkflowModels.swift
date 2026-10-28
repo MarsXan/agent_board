@@ -255,6 +255,23 @@ struct WorkItem: Equatable, Codable, Identifiable {
     var body = ""
 
     var slug: String { Slug.make(title) }
+
+    /// A title for free text: its first line, cut at a colon or a sentence's end, or else at a word, to fit `limit`.
+    /// "Hokm, the card game: a game server with rooms…" → "Hokm, the card game"
+    static func title(from text: String, limit: Int = 80) -> String {
+        let line = text.components(separatedBy: .newlines)
+            .first { !$0.trimmingCharacters(in: .whitespaces).isEmpty }?.trimmingCharacters(in: .whitespaces) ?? ""
+        guard line.count > limit else { return line }
+        for mark in [": ", ". ", "; ", " - ", " — "] {
+            if let range = line.range(of: mark) {
+                let length = line.distance(from: line.startIndex, to: range.lowerBound)
+                if length >= 12, length <= limit { return String(line[..<range.lowerBound]) }
+            }
+        }
+        let cut = line.prefix(limit - 1)
+        let end = cut.lastIndex(of: " ").map { cut[..<$0] } ?? cut
+        return end.trimmingCharacters(in: CharacterSet(charactersIn: " ,;")) + "…"
+    }
 }
 
 enum Slug {
