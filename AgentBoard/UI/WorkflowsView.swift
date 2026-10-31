@@ -137,7 +137,7 @@ struct WorkflowsView: View {
             selectedID = id
             open(id)
         } catch {
-            board.showToast("Couldn't create the workflow: \(error.localizedDescription)")
+            board.showError("Couldn't create the workflow: \(error.localizedDescription)")
         }
     }
 
@@ -160,7 +160,7 @@ struct WorkflowsView: View {
             selectedID = workflow.id
             board.showToast("Saved \(workflow.name)")
         } catch {
-            board.showToast("Couldn't save: \(error.localizedDescription)")
+            board.showError("Couldn't save: \(error.localizedDescription)")
         }
     }
 
@@ -233,42 +233,125 @@ struct WorkflowCanvas: View {
     @ObservedObject var workspace: ProjectWorkspace
     @State private var dragStart: [String: CGPoint] = [:]
     @State private var connecting: (from: String, point: CGPoint)?
+    /// The graph's zoom, and where its top-left corner sits in the view.
+    @State private var scale: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var panStart: CGSize?
+    @State private var viewport: CGSize = .zero
+    /// The workflow the view was last fitted to, so each one opens centered.
+    @State private var fitted: String?
 
     private let size = WorkflowEditorModel.nodeSize
+    private static let zoomRange: ClosedRange<CGFloat> = 0.25...2
 
     var body: some View {
         if let workflow = editor.workflow {
             let extent = canvasSize(workflow)
-            let start = workflow.node(workflow.start).map(editor.point(of:)) ?? .zero
-            // Wide rows center the main column far from the left, so wide workflows open at their top middle.
-            let isWide = start.x + size.width * 1.7 > 900
-            ScrollView([.horizontal, .vertical]) {
-                ZStack(alignment: .topLeading) {
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .onTapGesture { editor.selection = nil }
-                    Canvas { context, _ in draw(workflow, in: &context) }
-                        .allowsHitTesting(false)
-                    ForEach(workflow.nodes) { node in
-                        nodeView(node, workflow: workflow)
-                    }
-                    // Labels go on top, so a step never hides an edge's condition.
-                    let layouts = edgeLayouts(workflow)
-                    let spots = labelSpots(layouts)
-                    ForEach(layouts, id: \.edge.id) { layout in
-                        edgeLabel(layout).position(spots[layout.edge.id] ?? layout.mid)
-                    }
-                }
-                .frame(width: extent.width, height: extent.height, alignment: .topLeading)
-                .coordinateSpace(name: "workflow-canvas")
+            GeometryReader { geometry in
+                graph(workflow)
+                    .frame(width: extent.width, height: extent.height, alignment: .topLeading)
+                    .coordinateSpace(name: "workflow-canvas")
+                    .scaleEffect(scale, anchor: .topLeading)
+                    .offset(offset)
+                    .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
+                    .background { background }
+                    .background(CanvasEvents(onScroll: pan(by:), onZoom: zoom(by:around:)))
+                    .clipped()
+                    .overlay(alignment: .bottomTrailing) { zoomControls(workflow) }
+                    .onAppear { resized(to: geometry.size, workflow) }
+                    .onChange(of: geometry.size) { _, size in resized(to: size, workflow) }
+                    .onChange(of: editor.originalID) { _, _ in fit(workflow) }
             }
-            .defaultScrollAnchor(isWide ? .top : .topLeading)
-            // A new scroll view for each workflow, so each one opens at its own start.
-            .id(editor.originalID ?? workflow.id)
             .focusable()
             .focusEffectDisabled()
             .onDeleteCommand { editor.deleteSelection() }
         }
+    }
+
+    private func graph(_ workflow: WorkflowDefinition) -> some View {
+        ZStack(alignment: .topLeading) {
+            Canvas { context, _ in draw(workflow, in: &context) }
+                .allowsHitTesting(false)
+            ForEach(workflow.nodes) { node in
+                nodeView(node, workflow: workflow)
+            }
+            // Labels go on top, so a step never hides an edge's condition.
+            let layouts = edgeLayouts(workflow)
+            let spots = labelSpots(layouts)
+            ForEach(layouts, id: \.edge.id) { layout in
+                edgeLabel(layout).position(spots[layout.edge.id] ?? layout.mid)
+            }
+        }
+    }
+
+    /// Behind the graph: clicking clears the selection and dragging moves the whole graph.
+    private var background: some View {
+        Color(nsColor: Theme.canvas)
+            .contentShape(Rectangle())
+            .onTapGesture { editor.selection = nil }
+            .gesture(DragGesture(minimumDistance: 3)
+                .onChanged { value in
+                    let start = panStart ?? offset
+                    if panStart == nil { panStart = offset }
+                    offset = CGSize(width: start.width + value.translation.width, height: start.height + value.translation.height)
+                }
+                .onEnded { _ in panStart = nil })
+    }
+
+    private func zoomControls(_ workflow: WorkflowDefinition) -> some View {
+        HStack(spacing: 4) {
+            Button { zoom(by: 1 / 1.25, around: center) } label: { Image(systemName: "minus") }
+                .help("Zoom out")
+                .accessibilityLabel("Zoom out")
+            Button { zoom(by: 1 / scale, around: center) } label: {
+                Text("\(Int((scale * 100).rounded()))%").monospacedDigit().frame(minWidth: 36)
+            }
+            .help("Actual size")
+            Button { zoom(by: 1.25, around: center) } label: { Image(systemName: "plus") }
+                .help("Zoom in")
+                .accessibilityLabel("Zoom in")
+            Button { withAnimation(.easeOut(duration: 0.2)) { fit(workflow) } } label: {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+            }
+            .help("Fit the workflow")
+            .accessibilityLabel("Fit the workflow")
+        }
+        .buttonStyle(ChipButtonStyle())
+        .padding(6)
+        .background(.regularMaterial, in: Capsule())
+        .padding(14)
+    }
+
+    // MARK: Panning and zooming
+
+    private var center: CGPoint { CGPoint(x: viewport.width / 2, y: viewport.height / 2) }
+
+    private func pan(by delta: CGSize) {
+        offset = CGSize(width: offset.width + delta.width, height: offset.height + delta.height)
+    }
+
+    /// Zooms keeping the graph point under `anchor` (in the view) where it is.
+    private func zoom(by factor: CGFloat, around anchor: CGPoint) {
+        let next = min(max(scale * factor, Self.zoomRange.lowerBound), Self.zoomRange.upperBound)
+        let point = CGPoint(x: (anchor.x - offset.width) / scale, y: (anchor.y - offset.height) / scale)
+        offset = CGSize(width: anchor.x - point.x * next, height: anchor.y - point.y * next)
+        scale = next
+    }
+
+    private func resized(to size: CGSize, _ workflow: WorkflowDefinition) {
+        viewport = size
+        if fitted != editor.originalID { fit(workflow) }
+    }
+
+    /// Shows the whole workflow centered, at actual size when it fits. A tall one starts at its top.
+    private func fit(_ workflow: WorkflowDefinition) {
+        guard viewport.width > 0, viewport.height > 0, !workflow.nodes.isEmpty else { return }
+        fitted = editor.originalID
+        let bounds = workflow.nodes.map(frame(of:)).reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -40, dy: -40)
+        let next = min(1, viewport.width / bounds.width, viewport.height / bounds.height)
+        scale = max(Self.zoomRange.lowerBound, next)
+        let y = bounds.height * scale > viewport.height ? 16 : (viewport.height - bounds.height * scale) / 2
+        offset = CGSize(width: (viewport.width - bounds.width * scale) / 2 - bounds.minX * scale, height: y - bounds.minY * scale)
     }
 
     private func canvasSize(_ workflow: WorkflowDefinition) -> CGSize {
@@ -1070,5 +1153,50 @@ extension Binding where Value == String {
     /// An empty string read and written as nil.
     var optional: Binding<String?> {
         Binding<String?>(get: { wrappedValue.isEmpty ? nil : wrappedValue }, set: { wrappedValue = $0 ?? "" })
+    }
+}
+
+/// Scrolling and pinching over its frame: two-finger scrolling (or the wheel) pans, and pinching or ⌘-scrolling zooms
+/// around the pointer. Clicks pass through to the views around it.
+struct CanvasEvents: NSViewRepresentable {
+    let onScroll: (CGSize) -> Void
+    let onZoom: (CGFloat, CGPoint) -> Void
+
+    func makeNSView(context: Context) -> EventView { EventView() }
+
+    func updateNSView(_ view: EventView, context: Context) {
+        view.onScroll = onScroll
+        view.onZoom = onZoom
+    }
+
+    final class EventView: NSView {
+        var onScroll: ((CGSize) -> Void)?
+        var onZoom: ((CGFloat, CGPoint) -> Void)?
+        private var monitor: Any?
+
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .magnify]) { [weak self] event in
+                guard let self, event.window === self.window, !self.isHiddenOrHasHiddenAncestor else { return event }
+                let point = self.convert(event.locationInWindow, from: nil)
+                guard self.bounds.contains(point) else { return event }
+                let precise = event.hasPreciseScrollingDeltas
+                if event.type == .magnify {
+                    self.onZoom?(1 + event.magnification, point)
+                } else if event.modifierFlags.contains(.command) {
+                    self.onZoom?(exp(event.scrollingDeltaY * (precise ? 0.01 : 0.1)), point)
+                } else {
+                    let speed: CGFloat = precise ? 1 : 10
+                    self.onScroll?(CGSize(width: event.scrollingDeltaX * speed, height: event.scrollingDeltaY * speed))
+                }
+                return nil
+            }
+        }
     }
 }

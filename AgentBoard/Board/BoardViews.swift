@@ -78,7 +78,10 @@ final class CanvasView: NSView {
 
 struct BoardCanvas: NSViewRepresentable {
     let board: BoardController
+    var isShown = true
 
     func makeNSView(context: Context) -> BoardScrollView { board.scrollView }
-    func updateNSView(_ nsView: BoardScrollView, context: Context) {}
+    func updateNSView(_ nsView: BoardScrollView, context: Context) {
+        nsView.isHidden = !isShown
+    }
 }

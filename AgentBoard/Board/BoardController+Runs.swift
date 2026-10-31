@@ -128,7 +128,7 @@ extension BoardController {
                 let item = try workspace.addItem(kind: kind, title: title, body: text.trimmingCharacters(in: .whitespacesAndNewlines) == title ? "" : text)
                 self?.startRun(item)
             } catch {
-                self?.showToast("Couldn't add the \(kind.rawValue): \(error.localizedDescription)")
+                self?.showError("Couldn't add the \(kind.rawValue): \(error.localizedDescription)")
             }
         }
     }
@@ -139,19 +139,70 @@ extension BoardController {
             let run = try workspace.runs.start(item)
             showToast("Started \(workspace.workflow(run.workflowID)?.name ?? "the workflow") for \(item.title)")
         } catch let error as WorkflowError where error.needsGit {
-            Prompts.confirm(in: window, title: "Make \(workspace.root.lastPathComponent) a git repository?",
-                            message: "Runs work on their own branches, so the project needs git. This runs git init and commits what's in the folder now.",
-                            confirm: "Initialize Git") { [weak self] confirmed in
-                guard confirmed, let self else { return }
-                do {
-                    try workspace.initializeGit()
+            offerGit(for: item, in: workspace)
+        } catch {
+            showError(error.localizedDescription)
+        }
+    }
+
+    /// Asks to make the folders runs need into repositories, then starts the run. Refuses folders like Desktop
+    /// that hold other projects, since one commit of everything in them is never what you want.
+    private func offerGit(for item: WorkItem, in workspace: ProjectWorkspace) {
+        guard activity == nil else { return }
+        let folders = workspace.foldersNeedingGit
+        if let (folder, reason) = folders.lazy.compactMap({ folder in RunGit.tooBroadForRepository(folder).map { (folder, $0) } }).first {
+            var message = reason + " Runs need a project folder of their own."
+            if FileManager.default.fileExists(atPath: folder + "/.git"), !RunGit.hasCommits(folder) {
+                message += "\n\n\(folder) is a git repository with no commits yet, so the project inside it counts as part of it. If it was made by mistake, delete its .git folder."
+            }
+            Prompts.confirm(in: window, title: "Can't use git in \((folder as NSString).lastPathComponent)", message: message,
+                            confirm: "Choose Another Folder…") { [weak self] confirmed in
+                if confirmed { self?.chooseProject() }
+            }
+            return
+        }
+        let names = folders.map { ($0 as NSString).lastPathComponent }
+        let title = folders == [workspace.folders[0]] ? "Make \(names[0]) a git repository?" : "Set up git for \(names.joined(separator: ", "))?"
+        Prompts.confirm(in: window, title: title,
+                        message: "Runs work on their own branches, so each folder needs git with a first commit. This runs git init where there's no repository (making missing folders) and commits what's in them now:\n\n\(folders.joined(separator: "\n"))",
+                        confirm: "Initialize Git") { [weak self] confirmed in
+            guard confirmed, let self else { return }
+            self.activity = "Committing what's in \(names.joined(separator: ", "))…"
+            workspace.initializeGit(folders) { [weak self] error in
+                guard let self else { return }
+                self.activity = nil
+                if let error {
+                    self.showError("Couldn't set up git: \(error.localizedDescription)")
+                } else {
                     self.startRun(item)
-                } catch {
-                    self.showToast(error.localizedDescription)
                 }
             }
-        } catch {
-            showToast(error.localizedDescription)
+        }
+    }
+
+    /// Deletes items after one confirmation that says what goes with them and what stays.
+    func deleteItems(_ ids: Set<String>, title: String) {
+        guard let workspace, !ids.isEmpty else { return showToast("There are no items to delete") }
+        let all = workspace.withBacklog(ids)
+        let running = all.compactMap { workspace.runs.latestRun(for: $0) }.filter { !$0.status.isFinished }.count
+        var message = "Their files in .agentboard/items and their runs' history go."
+        if all.count > ids.count {
+            let backlog = all.count - ids.count
+            message = "This also deletes \(backlog) backlog item\(backlog == 1 ? "" : "s") under \(ids.count == 1 ? "it" : "them"). " + message
+        }
+        if running > 0 {
+            message += " \(running) run\(running == 1 ? " stops" : "s stop"), interrupting \(running == 1 ? "its" : "their") consoles."
+        }
+        message += " Branches, worktrees and consoles stay."
+        Prompts.confirm(in: window, title: title, message: message,
+                        confirm: all.count == 1 ? "Delete" : "Delete \(all.count)") { [weak self] confirmed in
+            guard confirmed, let self else { return }
+            do {
+                try workspace.deleteItems(ids)
+                self.showToast("Deleted \(all.count) item\(all.count == 1 ? "" : "s")")
+            } catch {
+                self.showError("Couldn't delete every item: \(error.localizedDescription)")
+            }
         }
     }
 
@@ -169,7 +220,7 @@ extension BoardController {
                 self.revision += 1
                 body(workspace)
             } catch {
-                self.showToast("Couldn't set up workflows: \(error.localizedDescription)")
+                self.showError("Couldn't set up workflows: \(error.localizedDescription)")
             }
         }
     }

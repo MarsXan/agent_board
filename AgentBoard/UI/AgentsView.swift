@@ -111,7 +111,7 @@ struct AgentsView: View {
             originalName = role.name
             board.showToast("Saved \(role.title)")
         } catch {
-            board.showToast("Couldn't save: \(error.localizedDescription)")
+            board.showError("Couldn't save: \(error.localizedDescription)")
         }
     }
 
@@ -378,7 +378,7 @@ struct ProjectSettingsSheet: View {
                         }
                         dismiss()
                     } catch {
-                        board.showToast("Couldn't save: \(error.localizedDescription)")
+                        board.showError("Couldn't save: \(error.localizedDescription)")
                     }
                 }
                 .keyboardShortcut(.defaultAction)

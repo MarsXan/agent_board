@@ -106,10 +106,32 @@ final class ProjectWorkspace: ObservableObject {
         return items.first { $0.id == id }
     }
 
-    var isGitRepository: Bool { RunGit.repositoryRoot(of: root.path) != nil }
+    /// The project folder and each component's folder, which may be in other repositories or not exist yet.
+    var folders: [String] {
+        let paths = [root] + config.components.map { root.appendingPathComponent($0.path) }
+        var seen = Set<String>()
+        return paths.map { $0.standardizedFileURL.resolvingSymlinksInPath().path }.filter { seen.insert($0).inserted }
+    }
 
-    func initializeGit() throws {
-        try RunGit.initialize(root.path, main: config.main)
+    /// Folders runs can't branch in yet: ones in no repository, and repositories with no commits.
+    var foldersNeedingGit: [String] {
+        var seen = Set<String>()
+        return folders.compactMap { folder -> String? in
+            guard let repo = RunGit.repositoryRoot(of: folder) else { return folder }
+            return RunGit.hasCommits(repo) ? nil : repo
+        }.filter { seen.insert($0).inserted }
+    }
+
+    /// Makes each folder a repository with a first commit, off the main thread since staging can take a while.
+    func initializeGit(_ folders: [String], completion: @escaping (Error?) -> Void) {
+        let main = config.main
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: Error?
+            for folder in folders where failure == nil {
+                do { try RunGit.initialize(folder, main: main) } catch { failure = error }
+            }
+            DispatchQueue.main.async { completion(failure) }
+        }
     }
 
     // MARK: Changes
@@ -132,9 +154,22 @@ final class ProjectWorkspace: ObservableObject {
         if let index = items.firstIndex(where: { $0.id == item.id }) { items[index] = item } else { items.append(item) }
     }
 
-    func deleteItem(_ id: String) throws {
-        try files.deleteItem(id)
-        items.removeAll { $0.id == id }
+    func withBacklog(_ ids: Set<String>) -> Set<String> {
+        WorkItem.withBacklog(ids, in: items)
+    }
+
+    /// Deletes the items and their backlog items, and stops and forgets their runs.
+    func deleteItems(_ ids: Set<String>) throws {
+        var deleted = Set<String>()
+        defer {
+            // Items go first, so a backlog run that loses one moves on to the rest instead of starting it.
+            items.removeAll { deleted.contains($0.id) }
+            runs.forget(items: deleted)
+        }
+        for id in withBacklog(ids) {
+            try files.deleteItem(id)
+            deleted.insert(id)
+        }
     }
 
     func save(_ role: AgentRole, replacing oldName: String? = nil) throws {

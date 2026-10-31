@@ -5,7 +5,10 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            BoardCanvas(board: board)
+            // Hidden behind the other modes, so their screens sit on a plain background.
+            Color(nsColor: Theme.canvas)
+                .ignoresSafeArea()
+            BoardCanvas(board: board, isShown: board.mode == .board)
                 .ignoresSafeArea()
             if board.mode == .board {
                 if board.tileCount == 0 {
@@ -30,12 +33,17 @@ struct ContentView: View {
             }
             VStack(spacing: 10) {
                 Spacer()
+                if let activity = board.activity {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(activity).font(.system(size: 12))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.regularMaterial, in: Capsule())
+                }
                 if let toast = board.toast {
-                    Text(toast.text)
-                        .font(.system(size: 12))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(.regularMaterial, in: Capsule())
+                    ToastView(toast: toast, dismiss: board.dismissToast)
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
                 PlanCard(orchestrator: board.orchestrator, board: board)
@@ -59,6 +67,37 @@ struct ContentView: View {
         .animation(.easeOut(duration: 0.15), value: board.toast)
         .frame(minWidth: 960, minHeight: 620)
         .preferredColorScheme(.dark)
+    }
+}
+
+/// A short message above the command bar. Errors get an icon, wrap onto a few lines and close when clicked.
+struct ToastView: View {
+    let toast: Toast
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if toast.isError {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+            }
+            Text(toast.text)
+                .font(.system(size: 12))
+                .lineLimit(toast.isError ? 6 : 2)
+                .multilineTextAlignment(.leading)
+                .textSelection(.enabled)
+            if toast.isError {
+                Button(action: dismiss) { Image(systemName: "xmark") }
+                    .buttonStyle(.borderless)
+                    .help("Close")
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .frame(maxWidth: 640)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(toast.isError ? Color.red.opacity(0.5) : Color.white.opacity(0.08)))
+        .padding(.horizontal, 20)
     }
 }
 

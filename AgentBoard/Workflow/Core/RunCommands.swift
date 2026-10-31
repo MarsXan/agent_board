@@ -60,13 +60,24 @@ struct GitFailure: LocalizedError {
 
 /// Git for runs: a branch and worktree per repository, commits, merges, pull requests and tags.
 enum RunGit {
-    static func git(_ arguments: [String], in directory: String, environment: [String: String]? = nil) -> CommandOutput {
-        ProcessRunner.run("/usr/bin/git", arguments, in: directory, environment: environment)
+    static func git(_ arguments: [String], in directory: String, environment: [String: String]? = nil,
+                    timeout: TimeInterval = 120) -> CommandOutput {
+        ProcessRunner.run("/usr/bin/git", arguments, in: directory, environment: environment, timeout: timeout)
     }
 
+    /// The repository that holds `path`, looking from its nearest existing folder when it isn't there yet.
     static func repositoryRoot(of path: String) -> String? {
-        let result = git(["rev-parse", "--show-toplevel"], in: path)
+        var folder = path
+        while !FileManager.default.fileExists(atPath: folder), folder != "/" {
+            folder = (folder as NSString).deletingLastPathComponent
+        }
+        let result = git(["rev-parse", "--show-toplevel"], in: folder)
         return result.succeeded && !result.output.isEmpty ? result.output : nil
+    }
+
+    /// False for a repository that was `git init`ed but never committed to, which has nothing to branch from.
+    static func hasCommits(_ repo: String) -> Bool {
+        git(["rev-parse", "--verify", "--quiet", "HEAD"], in: repo).succeeded
     }
 
     static func currentBranch(_ repo: String) -> String? {
@@ -78,13 +89,58 @@ enum RunGit {
         git(["rev-parse", "--verify", "--quiet", "refs/heads/\(branch)"], in: repo).succeeded
     }
 
-    /// `git init` with a first commit, so runs have a main branch to start from.
+    /// `git init` (unless `path` is already in a repository) with a first commit, so runs have a main branch
+    /// to start from. Staging a big folder takes a while, so call it off the main thread.
     static func initialize(_ path: String, main: String) throws {
+        if let reason = tooBroadForRepository(path) { throw GitFailure(reason) }
+        let isRepository = repositoryRoot(of: path) != nil
         try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
-        for arguments in [["init", "-b", main], ["add", "-A"], ["commit", "--allow-empty", "-m", "Initial commit"]] {
-            let result = git(arguments, in: path)
-            guard result.succeeded else { throw GitFailure("git \(arguments.first!) failed: \(result.combined)") }
+        let steps = (isRepository ? [] : [["init", "-b", main]]) + [["add", "-A"], ["commit", "--allow-empty", "-m", "Initial commit"]]
+        for arguments in steps {
+            let result = git(arguments, in: path, timeout: 600)
+            guard result.succeeded else { throw GitFailure("git \(arguments.first!) failed in \(path): \(result.combined)") }
         }
+    }
+
+    /// Folders in your home that hold unrelated things, never a project of their own.
+    private static let personalFolders: Set<String> = ["Desktop", "Documents", "Downloads", "Library", "Movies", "Music",
+                                                       "Pictures", "Public", "Applications"]
+
+    /// Why committing everything in `path` as one project would be a mistake: it's the disk, your home folder or a
+    /// folder like Desktop, or it holds other repositories. Nil when it looks like a project.
+    static func tooBroadForRepository(_ path: String, home: String = NSHomeDirectory()) -> String? {
+        let folder = URL(fileURLWithPath: path).standardizedFileURL.path
+        let name = (folder as NSString).lastPathComponent
+        if folder == "/" || folder == home || home.hasPrefix(folder + "/") {
+            return "\(folder) holds your home folder, so it can't be a project's repository."
+        }
+        if (folder as NSString).deletingLastPathComponent == home, personalFolders.contains(name) {
+            return "\(name) is one of your personal folders, with files from many projects, so it can't be one project's repository."
+        }
+        if let nested = repositories(under: folder).first {
+            return "\(folder) holds other git repositories (\(nested)), so it looks like a folder of projects rather than one project."
+        }
+        return nil
+    }
+
+    /// Repositories one or two levels below `folder`, by their folder name relative to it.
+    static func repositories(under folder: String) -> [String] {
+        let files = FileManager.default
+        func folders(in path: String) -> [String] {
+            ((try? files.contentsOfDirectory(atPath: path)) ?? []).filter { name in
+                var isFolder: ObjCBool = false
+                return !name.hasPrefix(".") && files.fileExists(atPath: path + "/" + name, isDirectory: &isFolder) && isFolder.boolValue
+            }.sorted()
+        }
+        var found: [String] = []
+        for child in folders(in: folder) {
+            if files.fileExists(atPath: "\(folder)/\(child)/.git") {
+                found.append(child)
+                continue
+            }
+            found += folders(in: "\(folder)/\(child)").filter { files.fileExists(atPath: "\(folder)/\(child)/\($0)/.git") }.map { "\(child)/\($0)" }
+        }
+        return found
     }
 
     /// The run's worktree in `repo`: created on `branch` from `base`, or reused when it's already there.

@@ -4,6 +4,7 @@ import Combine
 struct Toast: Equatable {
     let id = UUID()
     let text: String
+    var isError = false
 }
 
 /// Owns the board: its consoles, teams, viewport and saved state.
@@ -32,6 +33,8 @@ final class BoardController: NSObject, ObservableObject {
     /// An idea to open the designer with, set by `/idea`.
     @Published var designerIdea: String?
     @Published private(set) var toast: Toast?
+    /// Slow work in progress, shown with a spinner until it ends: "Committing what's in Calculator…".
+    @Published var activity: String?
     @Published var commandText = ""
     /// Bumped to move keyboard focus to the command bar.
     @Published var commandFocusRequest = 0
@@ -377,9 +380,21 @@ final class BoardController: NSObject, ObservableObject {
     }
 
     func showToast(_ text: String) {
-        let toast = Toast(text: text)
+        show(Toast(text: text), seconds: 4)
+    }
+
+    /// A toast marked as an error, which stays long enough to read (or until clicked).
+    func showError(_ text: String) {
+        show(Toast(text: text, isError: true), seconds: min(20, 8 + Double(text.count) / 30))
+    }
+
+    func dismissToast() {
+        toast = nil
+    }
+
+    private func show(_ toast: Toast, seconds: Double) {
         self.toast = toast
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
             if self?.toast == toast { self?.toast = nil }
         }
     }

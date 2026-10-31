@@ -254,6 +254,54 @@ final class WorkflowEngineTests: XCTestCase {
         XCTAssertEqual(RunGit.currentBranch(repo), "my-work", "your checkout is untouched")
     }
 
+    func testInitializeFoldersRunsCantBranchIn() throws {
+        setenv("GIT_AUTHOR_NAME", "Test", 1); setenv("GIT_AUTHOR_EMAIL", "test@example.com", 1)
+        setenv("GIT_COMMITTER_NAME", "Test", 1); setenv("GIT_COMMITTER_EMAIL", "test@example.com", 1)
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("ab-git-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: base) }
+
+        // A repository that was never committed to has no HEAD to branch from.
+        let empty = base + "/empty"
+        try FileManager.default.createDirectory(atPath: empty, withIntermediateDirectories: true)
+        _ = RunGit.git(["init", "-b", "main"], in: empty)
+        try "x".write(toFile: empty + "/app.txt", atomically: true, encoding: .utf8)
+        XCTAssertNotNil(RunGit.repositoryRoot(of: empty))
+        XCTAssertFalse(RunGit.hasCommits(empty))
+        try RunGit.initialize(empty, main: "main")
+        XCTAssertTrue(RunGit.hasCommits(empty))
+        let worktree = try RunGit.worktree(repo: empty, branch: "ab/feature/x", base: "main", at: base + "/wt")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: worktree + "/app.txt"), "what was in the folder is committed")
+
+        // A folder that doesn't exist yet is in no repository, and is made by initializing it.
+        let missing = base + "/missing/app"
+        XCTAssertNil(RunGit.repositoryRoot(of: missing))
+        XCTAssertNotNil(RunGit.repositoryRoot(of: empty + "/not-yet"), "a missing folder inside a repository is in it")
+        try RunGit.initialize(missing, main: "main")
+        XCTAssertTrue(RunGit.hasCommits(missing))
+    }
+
+    func testFoldersTooBroadForOneRepository() throws {
+        let home = "/Users/someone"
+        XCTAssertNotNil(RunGit.tooBroadForRepository("/", home: home))
+        XCTAssertNotNil(RunGit.tooBroadForRepository(home, home: home))
+        XCTAssertNotNil(RunGit.tooBroadForRepository("/Users", home: home))
+        XCTAssertNotNil(RunGit.tooBroadForRepository(home + "/Desktop", home: home))
+        XCTAssertNotNil(RunGit.tooBroadForRepository(home + "/Documents/", home: home))
+        XCTAssertNil(RunGit.tooBroadForRepository(home + "/Desktop/Calculator", home: home))
+
+        // A folder that holds other repositories is a folder of projects.
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("ab-broad-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: base) }
+        for folder in ["projects/app/.git", "projects/clients/web/.git", "projects/notes", "calculator/ios"] {
+            try FileManager.default.createDirectory(atPath: "\(base)/\(folder)", withIntermediateDirectories: true)
+        }
+        XCTAssertEqual(RunGit.repositories(under: base + "/projects"), ["app", "clients/web"])
+        XCTAssertNotNil(RunGit.tooBroadForRepository(base + "/projects", home: home))
+        XCTAssertNil(RunGit.tooBroadForRepository(base + "/calculator", home: home))
+        XCTAssertThrowsError(try RunGit.initialize(base + "/projects", main: "main"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: base + "/projects/.git"), "nothing is made")
+    }
+
     func testGlobs() {
         XCTAssertTrue(Glob.matches("src/payments/charge.ts", "**/payments/**"))
         XCTAssertTrue(Glob.matches("payments/x.ts", "**/payments/**"))

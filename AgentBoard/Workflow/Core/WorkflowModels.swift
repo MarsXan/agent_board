@@ -256,6 +256,17 @@ struct WorkItem: Equatable, Codable, Identifiable {
 
     var slug: String { Slug.make(title) }
 
+    /// `ids` and every item under them: an idea's backlog, and what those items' runs made in turn.
+    static func withBacklog(_ ids: Set<String>, in items: [WorkItem]) -> Set<String> {
+        var all = ids
+        var added = ids
+        while !added.isEmpty {
+            added = Set(items.filter { item in !all.contains(item.id) && item.parent.map { added.contains($0) } == true }.map(\.id))
+            all.formUnion(added)
+        }
+        return all
+    }
+
     /// A title for free text: its first line, cut at a colon or a sentence's end, or else at a word, to fit `limit`.
     /// "Hokm, the card game: a game server with rooms…" → "Hokm, the card game"
     static func title(from text: String, limit: Int = 80) -> String {

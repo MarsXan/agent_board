@@ -96,6 +96,26 @@ struct ItemsView: View {
             .menuStyle(.button)
             .buttonStyle(ChipButtonStyle())
             .fixedSize()
+            Menu {
+                let done = workspace.items.filter { column(for: $0) == .done }
+                Button("Clear Done (\(done.count))…") {
+                    board.deleteItems(Set(done.map(\.id)), title: "Delete the done items?")
+                }
+                .disabled(done.isEmpty)
+                Divider()
+                Button("Clear All Items (\(workspace.items.count))…", role: .destructive) {
+                    board.deleteItems(Set(workspace.items.map(\.id)), title: "Delete all \(workspace.items.count) items?")
+                }
+                .disabled(workspace.items.isEmpty)
+            } label: {
+                Label("Clear", systemImage: "trash")
+            }
+            .menuStyle(.button)
+            .menuIndicator(.hidden)
+            .buttonStyle(ChipButtonStyle())
+            .fixedSize()
+            .help("Delete items in bulk")
+            .accessibilityLabel("Clear")
         }
     }
 
@@ -122,6 +142,10 @@ struct ItemsView: View {
                 }
                 return left > right
             }
+    }
+
+    private func delete(_ item: WorkItem) {
+        board.deleteItems([item.id], title: "Delete “\(item.title)”?")
     }
 
     private func column(for item: WorkItem) -> ItemColumn {
@@ -156,11 +180,15 @@ struct ItemsView: View {
                                      isSelected: selected == item.id)
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            Button("Delete…", role: .destructive) { delete(item) }
+                        }
                         // One button per card, even when the card holds a progress bar.
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(item.title)
                         .accessibilityAddTraits(.isButton)
                         .accessibilityAction { selected = item.id }
+                        .accessibilityAction(named: "Delete") { delete(item) }
                     }
                     if entries.isEmpty {
                         Text(column == .backlog ? "New items wait here until they start" : "Nothing here")
@@ -266,7 +294,7 @@ struct ItemDetailView: View {
             }
             .padding(18)
         }
-        .background(Color.white.opacity(0.02))
+        .background(Color(nsColor: Theme.tile))
     }
 
     private var header: some View {
@@ -320,6 +348,14 @@ struct ItemDetailView: View {
                         .font(.system(size: 12, weight: .medium))
                 }
             }
+            Spacer()
+            Button(role: .destructive) {
+                board.deleteItems([item.id], title: "Delete “\(item.title)”?")
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+            .buttonStyle(ChipButtonStyle())
+            .help("Delete this item, its backlog items and its runs")
         }
     }
 
@@ -597,7 +633,7 @@ struct NewItemSheet: View {
             if startNow { board.startRun(item) }
             dismiss()
         } catch {
-            board.showToast("Couldn't create the item: \(error.localizedDescription)")
+            board.showError("Couldn't create the item: \(error.localizedDescription)")
         }
     }
 }

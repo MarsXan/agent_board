@@ -59,8 +59,8 @@ final class RunCoordinator: ObservableObject {
         if let first = errors.first {
             throw WorkflowError("The \(workflow.name) workflow needs fixing first: \(first.message)\(first.node.map { " (\($0))" } ?? "")")
         }
-        guard workspace.isGitRepository else {
-            throw WorkflowError("\(workspace.root.lastPathComponent) isn't a git repository yet", needsGit: true)
+        if let folder = workspace.foldersNeedingGit.first {
+            throw WorkflowError("\(folder) isn't a git repository with a commit yet", needsGit: true)
         }
         let id = RunState.newID(for: item)
         var run = RunState(id: id, itemID: item.id, workflowID: workflow.id, branch: RunState.branchName(for: item, runID: id))
@@ -89,6 +89,20 @@ final class RunCoordinator: ObservableObject {
         }
         queue.removeAll { $0.run == runID }
         mutate(runID) { run, machine in machine.cancel(&run, reason: "Cancelled by you") }
+    }
+
+    /// Stops the items' runs and drops their state and task files. Their consoles, branches and worktrees stay.
+    func forget(items itemIDs: Set<String>) {
+        let gone = runs.filter { itemIDs.contains($0.itemID) }
+        guard !gone.isEmpty else { return }
+        // Oldest first, so a backlog run stops before the runs it started.
+        for run in gone { cancel(run.id) }
+        let ids = Set(gone.map(\.id))
+        runs.removeAll { ids.contains($0.id) }
+        queue.removeAll { ids.contains($0.run) }
+        restartAfterRelaunch.removeAll { ids.contains($0.run) }
+        for id in ids { try? FileManager.default.removeItem(at: folder(id)) }
+        board?.runsChanged()
     }
 
     // MARK: Console events
@@ -414,6 +428,8 @@ final class RunCoordinator: ObservableObject {
         let worktree = try worktree(repo: repo, runID: runID)
         let realRepo = URL(fileURLWithPath: repo).resolvingSymlinksInPath().path
         let relative = path.hasPrefix(realRepo) ? String(path.dropFirst(realRepo.count)) : ""
+        // A component folder that doesn't exist yet starts empty on the run's branch.
+        try FileManager.default.createDirectory(atPath: worktree + relative, withIntermediateDirectories: true)
         return worktree + relative
     }
 

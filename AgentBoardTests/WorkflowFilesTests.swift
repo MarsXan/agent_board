@@ -210,4 +210,17 @@ final class WorkflowFilesTests: XCTestCase {
         XCTAssertTrue(first.hasSuffix("-ranked-rooms"))
         XCTAssertEqual(ProjectFiles.newItemID(title: "Ranked rooms!", existing: [first], date: date), first + "-2")
     }
+
+    func testBacklogUnderItems() {
+        let idea = WorkItem(id: "idea", kind: .idea, title: "Calculator")
+        var keypad = WorkItem(id: "keypad", kind: .feature, title: "Keypad")
+        keypad.parent = idea.id
+        var layout = WorkItem(id: "layout", kind: .chore, title: "Key layout")
+        layout.parent = keypad.id
+        let bug = WorkItem(id: "bug", kind: .bug, title: "Rounding")
+        let items = [layout, bug, keypad, idea]
+        XCTAssertEqual(WorkItem.withBacklog([idea.id], in: items), [idea.id, keypad.id, layout.id])
+        XCTAssertEqual(WorkItem.withBacklog([keypad.id, bug.id], in: items), [keypad.id, layout.id, bug.id])
+        XCTAssertEqual(WorkItem.withBacklog([], in: items), [])
+    }
 }

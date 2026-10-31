@@ -545,7 +545,7 @@ struct DesignerSheet: View {
                 board.showToast("Saved the design: \(proposal.roles.count) agents, \(proposal.workflows.count) workflows, \(proposal.backlog.count) backlog items")
             }
         } catch {
-            board.showToast("Couldn't save the design: \(error.localizedDescription)")
+            board.showError("Couldn't save the design: \(error.localizedDescription)")
         }
     }
 }
