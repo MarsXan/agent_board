@@ -2,7 +2,8 @@
 # usage: scripts/dev/test-instance.sh [project-folder] [board-file]
 # Opens a second AgentBoard that reads and writes only the given board file (default build/dev/board.json),
 # so your own board and its consoles are untouched. Given a project folder, the board file is reset to an
-# empty board on that folder. Prints the new instance's PID.
+# empty board on that folder. Its worktrees, spending and log sit beside the board file too, so cleaning up
+# worktrees there can't touch yours. Prints the new instance's PID.
 set -euo pipefail
 project=${1:+${1:A}}
 cd "${0:A:h}/../.."
@@ -15,7 +16,8 @@ if [[ -n $project ]]; then
   printf '{"version":1,"projectPath":"%s","tiles":[],"teams":[],"defaultKind":"claude","useWorktrees":false,"magnification":1,"visibleCenterX":20000,"visibleCenterY":20000}\n' "$project" > "$board"
 fi
 before=" $( (pgrep -x AgentBoard || true) | tr '\n' ' ') "
-open -g -n --env AGENTBOARD_BOARD_FILE="$board" "$app"
+open -g -n --env AGENTBOARD_BOARD_FILE="$board" --env AGENTBOARD_WORKTREES="${board:h}/worktrees" \
+  --env AGENTBOARD_LOG_FILE="${board:h}/agentboard.log" "$app"
 for _ in {1..50}; do
   for pid in $(pgrep -x AgentBoard || true); do
     [[ $before == *" $pid "* ]] || { echo $pid; exit 0; }

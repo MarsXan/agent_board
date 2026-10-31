@@ -446,10 +446,10 @@ enum BuiltInRoles {
 
     static func role(_ name: String) -> AgentRole? {
         guard let entry = files.first(where: { $0.name == name }) else { return nil }
-        return try? RoleCodec.decode(entry.text, fileName: "\(name).md")
+        return Log.attempt("The built-in agent \(name) doesn't parse") { try RoleCodec.decode(entry.text, fileName: "\(name).md") }
     }
 
     static var all: [AgentRole] {
-        files.compactMap { try? RoleCodec.decode($0.text, fileName: "\($0.name).md") }
+        files.compactMap { file in Log.attempt("The built-in agent \(file.name) doesn't parse") { try RoleCodec.decode(file.text, fileName: "\(file.name).md") } }
     }
 }

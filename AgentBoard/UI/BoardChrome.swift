@@ -234,6 +234,12 @@ struct ClearMenu: View {
 
 struct SettingsMenu: View {
     @ObservedObject var board: BoardController
+    @ObservedObject var spending: SpendingTracker
+
+    init(board: BoardController) {
+        _board = ObservedObject(wrappedValue: board)
+        _spending = ObservedObject(wrappedValue: board.spending)
+    }
 
     var body: some View {
         Menu {
@@ -250,15 +256,27 @@ struct SettingsMenu: View {
                 Text("Bypass permissions (no checks)").tag(String?.some("bypassPermissions"))
             }
             Toggle("Own git worktree for each new console", isOn: $board.useWorktrees)
-            Divider()
             Text("These apply to consoles started from now on")
+            Divider()
+            Picker("Spending limit per run", selection: $spending.limits.perRun) {
+                Text("No limit").tag(Double?.none)
+                ForEach(SpendingLimits.runChoices, id: \.self) { Text(Spending.dollars($0)).tag(Double?.some($0)) }
+            }
+            Picker("Spending limit per day", selection: $spending.limits.perDay) {
+                Text("No limit").tag(Double?.none)
+                ForEach(SpendingLimits.dayChoices, id: \.self) { Text(Spending.dollars($0)).tag(Double?.some($0)) }
+            }
+            if spending.overDailyLimit, let perDay = spending.limits.perDay {
+                Button("Raise Today's Limit by \(Spending.dollars(perDay))", action: spending.raiseToday)
+            }
+            Text(spending.todaySummary + " (Claude's estimate)")
         } label: {
             Image(systemName: "gearshape")
         }
         .menuStyle(.button)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("Settings for new consoles")
+        .help("Settings for new consoles, and spending limits")
         .accessibilityLabel("Settings")
     }
 }

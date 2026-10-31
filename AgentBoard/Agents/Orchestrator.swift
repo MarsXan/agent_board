@@ -36,6 +36,10 @@ final class Orchestrator: ObservableObject {
             board.showToast("The orchestrator is still planning the last request")
             return
         }
+        if let refusal = board.checkDailySpending(for: "Planning") {
+            board.showError(refusal)
+            return
+        }
         let agents = board.agentTiles.map { ($0.name, $0.id) }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
@@ -49,8 +53,12 @@ final class Orchestrator: ObservableObject {
         isPlanning = true
 
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = Self.run(process).flatMap { Self.parse($0, request: request, agents: agents) }
+            let output = Self.run(process)
+            let cost = (try? output.get()).flatMap { Spending.resultCost(String(decoding: $0, as: UTF8.self)) }
+            let result = output.flatMap { Self.parse($0, request: request, agents: agents) }
             DispatchQueue.main.async {
+                if let cost { board.spending.add(cost, for: "The orchestrator's plan") }
+                if case .failure(let failure) = result { Log.warning("The orchestrator failed: \(failure.localizedDescription)") }
                 guard self.process === process else { return }
                 self.process = nil
                 self.isPlanning = false

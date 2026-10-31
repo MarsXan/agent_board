@@ -15,6 +15,8 @@ final class HookBridge {
     static let shared = HookBridge()
 
     let reporterPath: String
+    /// Claude's status line in AgentBoard's consoles, which reports what each session has cost.
+    let statusPath: String
     let settingsPath: String
     let eventsPath: String
     /// Each console's last Stop payload, which holds Claude's final message for workflow verdicts.
@@ -57,9 +59,43 @@ final class HookBridge {
 
     """
 
+    // Runs whenever Claude redraws its status line (at most a few times a second while it works). Reports a
+    // changed total to the event log, then shows the status line you set up for Claude Code, so yours still shows.
+    private static let statusScript = """
+    #!/bin/sh
+    # Written by AgentBoard. The status line of AgentBoard's Claude consoles: it reports what the session has
+    # cost so far (Claude's own estimate) for AgentBoard's spending limits, then runs your own status line.
+    payload=$(cat)
+    field() { printf '%s' "$payload" | /usr/bin/plutil -extract "$1" raw -o - - 2>/dev/null; }
+    if [ -n "$AGENTBOARD_EVENTS" ] && [ -n "$AGENTBOARD_CONSOLE" ] && [ -n "$AGENTBOARD_RESULTS" ]; then
+      cost=$(field cost.total_cost_usd)
+      session=$(field session_id)
+      if [ -n "$cost" ] && [ -n "$session" ]; then
+        last="$AGENTBOARD_RESULTS/$(printf '%s' "$AGENTBOARD_CONSOLE" | tr '/' '_').cost"
+        if [ "$(cat "$last" 2>/dev/null)" != "$session $cost" ]; then
+          printf '%s' "$session $cost" > "$last" 2>/dev/null
+          printf '%s\\tcost\\t%s %s\\n' "$AGENTBOARD_CONSOLE" "$session" "$cost" >> "$AGENTBOARD_EVENTS" 2>/dev/null
+        fi
+      fi
+    fi
+    # Your status line: the project's local settings, the project's, then yours; the first that has one.
+    project=$(field workspace.project_dir)
+    config="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+    for settings in "$project/.claude/settings.local.json" "$project/.claude/settings.json" "$config/settings.json"; do
+      [ -f "$settings" ] || continue
+      command=$(/usr/bin/plutil -extract statusLine.command raw -o - "$settings" 2>/dev/null)
+      [ -n "$command" ] || continue
+      printf '%s' "$payload" | /bin/sh -c "$command"
+      exit 0
+    done
+    exit 0
+
+    """
+
     private init() {
         let support = BoardStore.supportDirectory
         reporterPath = support.appendingPathComponent("hooks/report.sh").path
+        statusPath = support.appendingPathComponent("hooks/status.sh").path
         settingsPath = support.appendingPathComponent("hooks/settings.json").path
         eventsPath = support.appendingPathComponent("run/events-\(getpid()).log").path
         resultsPath = support.appendingPathComponent("run/results").path
@@ -77,7 +113,7 @@ final class HookBridge {
         do {
             try install()
         } catch {
-            NSLog("AgentBoard: could not install hooks: \(error)")
+            Log.error("Couldn't install the hooks that report what consoles do", error)
         }
         watch()
     }
@@ -109,8 +145,10 @@ final class HookBridge {
             try? fileManager.removeItem(atPath: runDirectory + "/" + file)
         }
 
-        try Self.reporterScript.write(toFile: reporterPath, atomically: true, encoding: .utf8)
-        try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: reporterPath)
+        for (script, path) in [(Self.reporterScript, reporterPath), (Self.statusScript, statusPath)] {
+            try script.write(toFile: path, atomically: true, encoding: .utf8)
+            try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
+        }
 
         var hooks: [String: Any] = [:]
         for hook in Self.hooks {
@@ -120,13 +158,29 @@ final class HookBridge {
             if hook.matcher { entry["matcher"] = "*" }
             hooks[hook.hook] = [entry]
         }
-        let settings = try JSONSerialization.data(withJSONObject: ["hooks": hooks], options: [.prettyPrinted, .sortedKeys])
+        // Settings given with --settings come before your own, so this status line replaces yours in AgentBoard's
+        // consoles; status.sh runs yours, with your padding.
+        let statusLine: [String: Any] = ["type": "command", "command": AgentLauncher.quoted(statusPath), "padding": Self.yourStatusLinePadding() ?? 0]
+        let settings = try JSONSerialization.data(withJSONObject: ["hooks": hooks, "statusLine": statusLine],
+                                                  options: [.prettyPrinted, .sortedKeys])
         try settings.write(to: URL(fileURLWithPath: settingsPath), options: .atomic)
         fileManager.createFile(atPath: eventsPath, contents: nil)
     }
 
+    /// The padding of the status line in your Claude Code settings.
+    private static func yourStatusLinePadding() -> Int? {
+        let config = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"] ?? NSHomeDirectory() + "/.claude"
+        guard let data = FileManager.default.contents(atPath: config + "/settings.json"),
+              let settings = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let statusLine = settings["statusLine"] as? [String: Any] else { return nil }
+        return (statusLine["padding"] as? NSNumber)?.intValue
+    }
+
     private func watch() {
-        guard let handle = FileHandle(forReadingAtPath: eventsPath) else { return }
+        guard let handle = FileHandle(forReadingAtPath: eventsPath) else {
+            Log.error("Couldn't watch \(eventsPath), so consoles won't report what they do")
+            return
+        }
         self.handle = handle
         let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: handle.fileDescriptor,
                                                                eventMask: [.extend, .write], queue: .main)

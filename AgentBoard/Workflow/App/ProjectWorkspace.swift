@@ -35,11 +35,25 @@ final class ProjectWorkspace: ObservableObject {
         runs = RunCoordinator(workspace: self)
     }
 
+    /// Why the last `open` found an `.agentboard/` it couldn't read.
+    private(set) static var openFailure: String?
+
     /// The workspace for a folder that has `.agentboard/`, or nil.
     static func open(_ path: String) -> ProjectWorkspace? {
+        openFailure = nil
         let files = ProjectFiles(root: URL(fileURLWithPath: path))
-        guard files.exists, let contents = try? files.load() else { return nil }
-        return ProjectWorkspace(root: files.root, contents: contents)
+        guard files.exists else { return nil }
+        do {
+            let workspace = ProjectWorkspace(root: files.root, contents: try files.load())
+            if !workspace.problems.isEmpty {
+                Log.warning("Some files in \(files.folder.path) couldn't be read: \(workspace.problems.joined(separator: "; "))")
+            }
+            return workspace
+        } catch {
+            Log.error("Couldn't read the workflows in \(files.folder.path)", error)
+            openFailure = "Couldn't read the workflows in \((files.folder.path as NSString).abbreviatingWithTildeInPath): \(error.localizedDescription)"
+            return nil
+        }
     }
 
     static func setUp(_ path: String) throws -> ProjectWorkspace {
@@ -76,7 +90,7 @@ final class ProjectWorkspace: ObservableObject {
     }
 
     func reload() {
-        guard let contents = try? files.load() else { return }
+        guard let contents = Log.attempt("Couldn't reload \(files.folder.path)", { try files.load() }) else { return }
         config = contents.config
         roles = contents.roles
         workflows = contents.workflows

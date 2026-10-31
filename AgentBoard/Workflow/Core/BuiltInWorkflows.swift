@@ -241,6 +241,6 @@ enum BuiltInWorkflows {
     ]
 
     static var all: [WorkflowDefinition] {
-        files.compactMap { try? WorkflowCodec.decode($0.text, fileName: "\($0.id).yml") }
+        files.compactMap { file in Log.attempt("The built-in workflow \(file.id) doesn't parse") { try WorkflowCodec.decode(file.text, fileName: "\(file.id).yml") } }
     }
 }

@@ -45,6 +45,10 @@ final class DesignerModel: ObservableObject {
     }
 
     func design(for workspace: ProjectWorkspace) {
+        if let refusal = BoardController.shared.checkDailySpending(for: "Designing") {
+            failure = refusal
+            return
+        }
         let request = request(for: workspace)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
@@ -63,8 +67,10 @@ final class DesignerModel: ObservableObject {
             try process.run()
         } catch {
             failure = "Couldn't start claude: \(error.localizedDescription)"
+            Log.error("Couldn't start the workflow designer", error)
             return
         }
+        Log.info("Designing workflows for \(workspace.root.path)")
         self.process = process
         isDesigning = true
         started = Date()
@@ -107,7 +113,9 @@ final class DesignerModel: ObservableObject {
             }
             process.waitUntilExit()
             if let result { Self.keep(result, in: designs) }
+            let cost = result.flatMap(Spending.resultCost)
             DispatchQueue.main.async {
+                if let cost { BoardController.shared.spending.add(cost, for: "The workflow designer") }
                 guard self.process === process else { return }
                 self.process = nil
                 self.isDesigning = false
@@ -142,7 +150,7 @@ final class DesignerModel: ObservableObject {
 
     /// Opens a design kept from an earlier run, without asking claude again.
     func reopen(_ url: URL, for workspace: ProjectWorkspace) {
-        guard let text = try? String(contentsOf: url, encoding: .utf8) else {
+        guard let text = Log.attempt("Couldn't read the design \(url.path)", { try String(contentsOf: url, encoding: .utf8) }) else {
             failure = "Couldn't read \(url.lastPathComponent)"
             return
         }
@@ -155,6 +163,7 @@ final class DesignerModel: ObservableObject {
         guard let data = text.data(using: .utf8),
               let wrapper = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             failure = "The designer failed: \(output.isEmpty ? "claude returned nothing" : String(output.prefix(400)))"
+            Log.error("The workflow designer returned no result: \(output.prefix(2_000))")
             return
         }
         stats = Self.stats(wrapper)
@@ -187,8 +196,10 @@ final class DesignerModel: ObservableObject {
         guard !output.isEmpty else { return }
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyyMMdd-HHmmss"
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try? output.write(to: folder.appendingPathComponent("design-\(formatter.string(from: Date())).json"), atomically: true, encoding: .utf8)
+        Log.attempt("Couldn't keep the design in \(folder.path)") {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try output.write(to: folder.appendingPathComponent("design-\(formatter.string(from: Date())).json"), atomically: true, encoding: .utf8)
+        }
     }
 
     /// "Designed in 2 min 14 s for $1.92"

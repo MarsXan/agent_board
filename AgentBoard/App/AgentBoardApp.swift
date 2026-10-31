@@ -14,6 +14,15 @@ struct AgentBoardApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // AppKit exceptions that reach the top would otherwise leave nothing behind to diagnose.
+        NSSetUncaughtExceptionHandler { exception in
+            Log.error("Uncaught exception \(exception.name.rawValue): \(exception.reason ?? "no reason")\n"
+                      + exception.callStackSymbols.prefix(40).joined(separator: "\n"))
+            Log.flush()
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.appearance = NSAppearance(named: .darkAqua)
     }
@@ -89,6 +98,19 @@ struct BoardCommands: Commands {
             Button("Tidy Up") { BoardController.shared.tidy() }
                 .keyboardShortcut("l", modifiers: [.command, .option])
             Divider()
+        }
+        CommandGroup(replacing: .help) {
+            Button("Show Log") {
+                guard let url = Log.fileURL else { return }
+                Log.flush()
+                if !FileManager.default.fileExists(atPath: url.path) { Log.info("Log opened"); Log.flush() }
+                NSWorkspace.shared.open(url)
+            }
+            Button("Reveal Log in Finder") {
+                guard let url = Log.fileURL else { return }
+                Log.flush()
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            }
         }
     }
 }

@@ -110,7 +110,7 @@ struct ProjectFiles {
         let release = workflowsFolder.appendingPathComponent("release.yml")
         if let config = try? ProjectCodec.decode(String(contentsOf: configURL, encoding: .utf8)),
            let text = try? String(contentsOf: release, encoding: .utf8) {
-            try addMobileReleaseChecks(config, current: try? WorkflowCodec.decode(text, fileName: "release.yml"))
+            try addMobileReleaseChecks(config, current: Log.attempt("Couldn't read \(release.path)") { try WorkflowCodec.decode(text, fileName: "release.yml") })
         }
         return try load()
     }

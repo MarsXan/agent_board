@@ -35,8 +35,9 @@ enum KnowledgePacks {
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         let prefix = pack.name.hasSuffix("-core") ? String(pack.name.dropLast(5)) : pack.name
         return files.filter { $0.pathExtension == "md" }.sorted { $0.lastPathComponent < $1.lastPathComponent }.compactMap { file in
-            guard let text = try? String(contentsOf: file, encoding: .utf8),
-                  var role = try? RoleCodec.decode(text, fileName: file.lastPathComponent) else { return nil }
+            guard let text = Log.attempt("Couldn't read the pack agent \(file.path)", { try String(contentsOf: file, encoding: .utf8) }),
+                  var role = Log.attempt("Couldn't read the pack agent \(file.path)", { try RoleCodec.decode(text, fileName: file.lastPathComponent) })
+            else { return nil }
             role.name = Slug.make(prefix + "-" + role.name)
             role.packs = [pack.name]
             // `--agents` doesn't preload skills, so the prompt names the ones the agent file lists.

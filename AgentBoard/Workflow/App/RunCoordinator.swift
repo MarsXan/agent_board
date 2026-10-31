@@ -37,6 +37,8 @@ final class RunCoordinator: ObservableObject {
 
     var waitingRuns: [RunState] { runs.filter { $0.status == .waiting } }
     var activeRuns: [RunState] { runs.filter { !$0.status.isFinished } }
+    /// Runs waiting for a person: at a step, or held for spending.
+    var needsYouRuns: [RunState] { runs.filter(\.needsPerson) }
 
     func title(of nodeID: String, in run: RunState) -> String {
         guard let workflow = workspace.workflow(run.workflowID), let node = workflow.node(nodeID) else { return nodeID }
@@ -71,6 +73,11 @@ final class RunCoordinator: ObservableObject {
     }
 
     func answer(_ runID: String, _ answer: HumanAnswer, note: String? = nil) {
+        // Held for spending (and not also at a step): approving allows more, rejecting cancels.
+        if let run = run(runID), run.hold != nil, run.status != .waiting {
+            if answer == .rejected { cancel(runID) } else { continueSpending(runID) }
+            return
+        }
         guard let run = run(runID), run.status == .waiting, let wait = run.waiting,
               let workflow = workspace.workflow(run.workflowID) else { return }
         // Approving a merge that stopped on human-review-paths runs the merge again, now approved.
@@ -91,7 +98,8 @@ final class RunCoordinator: ObservableObject {
         mutate(runID) { run, machine in machine.cancel(&run, reason: "Cancelled by you") }
     }
 
-    /// Stops the items' runs and drops their state and task files. Their consoles, branches and worktrees stay.
+    /// Stops the items' runs and drops their state and task files. Their consoles and branches stay; the worktree
+    /// cleanup removes their worktrees once no console uses them (unless they hold uncommitted changes).
     func forget(items itemIDs: Set<String>) {
         let gone = runs.filter { itemIDs.contains($0.itemID) }
         guard !gone.isEmpty else { return }
@@ -101,8 +109,12 @@ final class RunCoordinator: ObservableObject {
         runs.removeAll { ids.contains($0.id) }
         queue.removeAll { ids.contains($0.run) }
         restartAfterRelaunch.removeAll { ids.contains($0.run) }
-        for id in ids { try? FileManager.default.removeItem(at: folder(id)) }
+        for id in ids {
+            Log.attempt("Couldn't delete the run folder \(folder(id).path)") { try FileManager.default.removeItem(at: folder(id)) }
+        }
+        Log.info("Deleted \(ids.count) run\(ids.count == 1 ? "" : "s"): \(ids.sorted().joined(separator: ", "))")
         board?.runsChanged()
+        board?.scheduleWorktreeSweep()
     }
 
     // MARK: Console events
@@ -114,7 +126,8 @@ final class RunCoordinator: ObservableObject {
             // Give the TUI a moment to take input after its startup hooks.
             if let message = pendingMessages.removeValue(forKey: tile.id) {
                 deliver(message, to: tile, after: 2)
-            } else if resumeAfterRelaunch.remove(tile.id) != nil, let run = run(runID), run.node(nodeID).status == .running {
+            } else if run(runID)?.hold == nil, resumeAfterRelaunch.remove(tile.id) != nil, let run = run(runID),
+                      run.node(nodeID).status == .running {
                 deliver(StepPrompt.resume(taskFile: taskFile(runID, nodeID, round: run.node(nodeID).round).path), to: tile, after: 2)
             }
         case "prompt":
@@ -232,6 +245,7 @@ final class RunCoordinator: ObservableObject {
     }
 
     private func stop(_ runID: String, _ nodeID: String, _ reason: String, detail: String? = nil) {
+        Log.warning("Run \(runID) stopped at \(nodeID): \(reason)")
         mutate(runID) { run, machine in machine.stop(at: nodeID, reason: reason, detail: detail, in: &run) }
     }
 
@@ -243,6 +257,16 @@ final class RunCoordinator: ObservableObject {
         if let skipped = StepSkip.record(for: node, round: run.node(nodeID).round, item: item,
                                          role: workspace.role(node.role), project: workspace.config) {
             mutate(runID) { run, machine in machine.finish(skipped, in: &run) }
+            return
+        }
+        // Over a spending limit: the step waits, queued, until a person allows more.
+        if let hold = run.hold ?? spendingHold(for: run) {
+            update(runID) {
+                $0.nodes[nodeID]?.status = .queued
+                $0.log("Held: \(hold.message)", node: nodeID)
+            }
+            if run.hold == nil { self.hold(runID, hold) }
+            board.runsChanged()
             return
         }
         let busy = runs.reduce(0) { total, other in
@@ -320,6 +344,8 @@ final class RunCoordinator: ObservableObject {
         let message = HookBridge.shared.lastMessage(console: tile.consoleTag) ?? ""
         let stepTitle = title(of: nodeID, in: run)
         guard let parsed = VerdictParser.parse(message, allowed: verdicts) else {
+            // Interrupted for spending: the step carries on when a person allows more.
+            if run.hold != nil { return }
             if run.node(nodeID).nudged {
                 stop(runID, nodeID, "\(stepTitle) finished without a verdict", detail: String(message.suffix(1_500)))
             } else {
@@ -373,15 +399,17 @@ final class RunCoordinator: ObservableObject {
         let known = named.map { Slug.make($0) }.filter { workspace.config.component($0) != nil && seen.insert($0).inserted }
         guard !known.isEmpty else { return }
         item.components = known
-        guard (try? workspace.save(item)) != nil else { return }
+        guard Log.attempt("Couldn't save the components of \(item.id)", { try workspace.save(item) }) != nil else { return }
         update(run.id) { $0.log("This \(item.kind.rawValue) changes \(known.joined(separator: ", "))", node: nodeID) }
     }
 
     private func addProposedItems(_ proposed: [ProposedItem], from run: RunState) {
         var added = 0
         for item in proposed where !workspace.items.contains(where: { $0.parent == run.itemID && $0.title == item.title }) {
-            if (try? workspace.addItem(kind: item.kind, title: item.title, body: item.body, priority: item.priority,
-                                       components: item.components, parent: run.itemID)) != nil { added += 1 }
+            if Log.attempt("Couldn't add the backlog item \(item.title)", {
+                try workspace.addItem(kind: item.kind, title: item.title, body: item.body, priority: item.priority,
+                                      components: item.components, parent: run.itemID)
+            }) != nil { added += 1 }
         }
         update(run.id) { $0.log("Added \(added) backlog item\(added == 1 ? "" : "s")") }
     }
@@ -394,20 +422,137 @@ final class RunCoordinator: ObservableObject {
             }
             queue.removeFirst()
             startAgent(next.run, next.node)
-            // Still queued means there's no free console yet.
-            if self.run(next.run)?.node(next.node).status == .queued { break }
+            // Back in the queue means there's no free console yet. (A step held for spending is queued too,
+            // but outside the queue, so the steps behind it still start.)
+            if queue.contains(where: { $0.run == next.run && $0.node == next.node }) { break }
         }
     }
 
     private func scheduleTimeout(_ runID: String, _ nodeID: String, round: Int, minutes: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + Double(minutes) * 60) { [weak self] in
             guard let self, let run = self.run(runID), run.node(nodeID).status == .running, run.node(nodeID).round == round else { return }
-            // Don't cut off an agent that is still working or waiting on a permission prompt.
+            // Don't cut off a step paused for spending, or an agent still working or waiting on a permission prompt.
+            if run.hold != nil {
+                self.scheduleTimeout(runID, nodeID, round: round, minutes: 15)
+                return
+            }
             if let id = run.node(nodeID).tileID, let tile = self.board?.tile(id: id), [.working, .needsYou].contains(tile.status) {
                 self.scheduleTimeout(runID, nodeID, round: round, minutes: 15)
                 return
             }
             self.stop(runID, nodeID, "\(self.title(of: nodeID, in: run)) didn't finish within \(minutes) minutes")
+        }
+    }
+
+    // MARK: Spending
+
+    /// What a step's console spent: added to its run, which pauses once it reaches its limit.
+    func spent(_ amount: Double, by tile: TileView) {
+        guard let runID = tile.runID, let run = run(runID) else { return }
+        update(runID) { $0.spent = (run.spent ?? 0) + amount }
+        if !run.status.isFinished, run.hold == nil, let hold = spendingHold(for: self.run(runID) ?? run) { self.hold(runID, hold) }
+    }
+
+    /// The run's own limit: what a person allowed, or the standard one.
+    func limit(of run: RunState) -> Double? {
+        run.allowance ?? board?.spending.limits.perRun
+    }
+
+    /// Why the run may not spend more, or nil when it may.
+    private func spendingHold(for run: RunState) -> SpendingHold? {
+        guard let spending = board?.spending else { return nil }
+        let spent = run.spent ?? 0
+        if let limit = limit(of: run), spent >= limit {
+            return SpendingHold(message: "This run has spent \(Spending.dollars(spent)), reaching its \(Spending.dollars(limit)) limit", daily: false)
+        }
+        if spending.overDailyLimit {
+            return SpendingHold(message: "AgentBoard reached today's spending limit (\(spending.todaySummary))", daily: true)
+        }
+        return nil
+    }
+
+    /// Stops the run starting agent steps, interrupts the ones working, and tells the person.
+    private func hold(_ runID: String, _ hold: SpendingHold) {
+        guard let run = run(runID), !run.status.isFinished else { return }
+        update(runID) {
+            $0.hold = hold
+            $0.log("Paused: \(hold.message)")
+        }
+        Log.warning("Run \(runID) paused: \(hold.message)")
+        for state in run.nodes.values where state.status == .running {
+            if let id = state.tileID, let tile = board?.tile(id: id) { tile.pause() }
+        }
+        board?.runsChanged()
+        if let item = workspace.item(run.itemID) { board?.runNeedsYou(run: run, item: item, message: hold.message) }
+    }
+
+    /// Today's limit was reached: every active run pauses.
+    func holdForDailyLimit() {
+        for run in activeRuns where run.hold == nil {
+            if let hold = spendingHold(for: run) { self.hold(run.id, hold) }
+        }
+    }
+
+    /// The person changed the limits: runs held by a limit that no longer applies carry on.
+    func spendingLimitsChanged() {
+        for run in activeRuns where run.hold != nil && spendingHold(for: run) == nil { resume(run.id) }
+    }
+
+    /// What "continue" does for a held run, as a button title.
+    func continueTitle(for run: RunState) -> String {
+        guard let spending = board?.spending else { return "Continue" }
+        if let limit = limit(of: run), (run.spent ?? 0) >= limit {
+            return "Allow \(Spending.dollars(spending.limits.perRun ?? limit)) More"
+        }
+        if spending.overDailyLimit, let perDay = spending.limits.perDay, let allowance = spending.dailyAllowance {
+            return "Raise Today's Limit to \(Spending.dollars(allowance + perDay))"
+        }
+        return "Continue"
+    }
+
+    /// Lets a held run spend again: another run limit from what it has spent, and one more daily limit today
+    /// if that was reached. Other runs held only by today's limit carry on too.
+    func continueSpending(_ runID: String) {
+        guard let run = run(runID), run.hold != nil, let spending = board?.spending else { return }
+        let spent = run.spent ?? 0
+        if let limit = limit(of: run), spent >= limit {
+            let allowance = spent + (spending.limits.perRun ?? limit)
+            update(runID) { $0.allowance = allowance }
+            Log.info("Run \(runID) may now spend up to \(Spending.dollars(allowance))")
+        }
+        // Raising today's limit releases the other runs it held, through spendingLimitsChanged.
+        if spending.overDailyLimit { spending.raiseToday() }
+        if self.run(runID)?.hold != nil { resume(runID) }
+    }
+
+    /// Clears a hold: interrupted steps carry on where they were, and held steps start.
+    private func resume(_ runID: String) {
+        guard let run = run(runID), run.hold != nil else { return }
+        if let hold = spendingHold(for: run) {
+            update(runID) { $0.hold = hold }
+            return
+        }
+        update(runID) {
+            $0.hold = nil
+            $0.log("Continued\(self.limit(of: run).map { "; this run may spend up to \(Spending.dollars($0))" } ?? "")")
+        }
+        board?.runsChanged()
+        guard let workflow = workspace.workflow(run.workflowID) else { return }
+        for (nodeID, state) in run.nodes.sorted(by: { $0.key < $1.key }) where workflow.node(nodeID)?.kind == .agent {
+            switch state.status {
+            case .running:
+                // Interrupted (paused), or reopened after a relaunch while held.
+                if let id = state.tileID, let tile = board?.tile(id: id), tile.isRunning,
+                   [.paused, .idle, .done].contains(tile.status) {
+                    resumeAfterRelaunch.remove(tile.id)
+                    deliver(StepPrompt.resume(taskFile: taskFile(runID, nodeID, round: state.round).path,
+                                              because: "You were paused while the run waited for more spending to be allowed"), to: tile)
+                }
+            case .queued where !queue.contains(where: { $0.run == runID && $0.node == nodeID }):
+                startAgent(runID, nodeID)
+            default:
+                break
+            }
         }
     }
 
@@ -436,7 +581,7 @@ final class RunCoordinator: ObservableObject {
     private func worktree(repo: String, runID: String) throws -> String {
         guard let run = run(runID) else { throw WorkflowError("The run is gone") }
         if let existing = run.worktrees[repo], FileManager.default.fileExists(atPath: existing) { return existing }
-        let path = NSHomeDirectory() + "/.agentboard/worktrees/\((repo as NSString).lastPathComponent)/\(runID)"
+        let path = WorktreeSweep.defaultRoot + "/\((repo as NSString).lastPathComponent)/\(runID)"
         let made = try RunGit.worktree(repo: repo, branch: run.branch, base: workspace.config.main, at: path)
         update(runID) {
             $0.worktrees[repo] = made
@@ -607,7 +752,10 @@ final class RunCoordinator: ObservableObject {
 
     private func finished(_ runID: String, _ status: RunStatus) {
         guard let run = run(runID) else { return }
+        Log.info("Run \(runID) finished: \(status.rawValue)\(run.spent.map { ", spent \(Spending.dollars($0))" } ?? "")")
+        if run.hold != nil { update(runID) { $0.hold = nil } }
         queue.removeAll { $0.run == runID }
+        if status == .done { board?.scheduleWorktreeSweep() }
         if let item = workspace.item(run.itemID) { board?.runFinished(run: run, item: item) }
         if let parentID = run.parentRun, let parent = self.run(parentID),
            let nodeID = parent.nodes.first(where: { $0.value.childRuns.contains(runID) })?.key {
@@ -631,7 +779,7 @@ final class RunCoordinator: ObservableObject {
             encoder.dateEncodingStrategy = .iso8601
             try encoder.encode(run).write(to: url, options: .atomic)
         } catch {
-            NSLog("AgentBoard: couldn't save run \(run.id): \(error)")
+            Log.error("Couldn't save run \(run.id) to \(url.path)", error)
         }
     }
 
@@ -640,7 +788,9 @@ final class RunCoordinator: ObservableObject {
         decoder.dateDecodingStrategy = .iso8601
         let folders = (try? FileManager.default.contentsOfDirectory(at: workspace.files.runsFolder, includingPropertiesForKeys: nil)) ?? []
         runs = folders.compactMap { folder in
-            (try? Data(contentsOf: folder.appendingPathComponent("state.json"))).flatMap { try? decoder.decode(RunState.self, from: $0) }
+            let state = folder.appendingPathComponent("state.json")
+            guard FileManager.default.fileExists(atPath: state.path) else { return nil }
+            return Log.attempt("Couldn't read the run in \(state.path)") { try decoder.decode(RunState.self, from: Data(contentsOf: state)) }
         }.sorted { $0.createdAt < $1.createdAt }
         for run in activeRuns {
             guard let workflow = workspace.workflow(run.workflowID) else { continue }

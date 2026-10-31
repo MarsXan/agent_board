@@ -52,6 +52,7 @@ final class BoardController: NSObject, ObservableObject {
     let canvas = CanvasView(frame: NSRect(x: 0, y: 0, width: canvasSize, height: canvasSize))
     let orchestrator = Orchestrator()
     let voice = VoiceInput()
+    let spending = SpendingTracker()
 
     var tiles: [TileView] = []
     var teams: [TeamRecord] = []
@@ -63,6 +64,9 @@ final class BoardController: NSObject, ObservableObject {
     private var attached = false
     private(set) var restored = false
     private var pendingSave: DispatchWorkItem?
+    /// Problems found while loading, shown once the board is up.
+    private var startupProblems: [String] = []
+    var pendingSweep: DispatchWorkItem?
 
     var window: NSWindow? { scrollView.window }
     var projectName: String { (projectPath as NSString).lastPathComponent }
@@ -73,14 +77,31 @@ final class BoardController: NSObject, ObservableObject {
     private override init() {
         let saved = BoardStore.load()
         savedBoard = saved
-        projectPath = saved?.projectPath ?? NSHomeDirectory()
+        var project = saved?.projectPath ?? NSHomeDirectory()
+        if let problem = BoardStore.loadProblem { startupProblems.append(problem) }
+        // A project folder that was deleted, moved or is on a drive that isn't connected.
+        if !Self.folderExists(project) {
+            let shown = (project as NSString).abbreviatingWithTildeInPath
+            Log.warning("The project folder \(project) is gone; starting in the home folder")
+            startupProblems.append("The project folder \(shown) is gone, so new consoles start in your home folder. Choose the project again with ⌘O.")
+            project = NSHomeDirectory()
+        }
+        projectPath = project
         defaultKind = saved?.defaultKind ?? .claude
         permissionMode = saved?.permissionMode
         useWorktrees = saved?.useWorktrees ?? false
         // Loaded before consoles restore, so workflow consoles can rebuild their launch settings.
-        workspace = ProjectWorkspace.open(saved?.projectPath ?? NSHomeDirectory())
+        let opened = ProjectWorkspace.open(project)
+        workspace = opened
+        if opened == nil, let problem = ProjectWorkspace.openFailure { startupProblems.append(problem) }
+        let crashes = CrashReports.sinceLastLaunch()
+        if let latest = crashes.first {
+            Log.error("AgentBoard quit unexpectedly last time; crash reports: \(crashes.map(\.path).joined(separator: ", "))")
+            startupProblems.append("AgentBoard quit unexpectedly last time. The crash report is \((latest.path as NSString).abbreviatingWithTildeInPath).")
+        }
         super.init()
         workspace?.runs.board = self
+        Log.info("AgentBoard \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?") started with \(project)")
 
         scrollView.documentView = canvas
         scrollView.allowsMagnification = true
@@ -95,7 +116,10 @@ final class BoardController: NSObject, ObservableObject {
         canvas.onBackgroundMouseDown = { [weak self] in self?.focus(nil) }
 
         HookBridge.shared.onEvent = { [weak self] event in
-            guard let self, let tile = self.tiles.first(where: { $0.id == event.tileID }) else { return }
+            guard let self else { return }
+            // Spending counts whichever launch of the console reported it.
+            if event.name == "cost" { return self.costReported(event) }
+            guard let tile = self.tiles.first(where: { $0.id == event.tileID }) else { return }
             tile.apply(event)
             if tile.runID != nil { self.workspace?.runs.consoleEvent(event, tile: tile) }
         }
@@ -105,6 +129,8 @@ final class BoardController: NSObject, ObservableObject {
         Notifier.shared.setUp()
         voice.onTranscript = { [weak self] text in self?.commandText = text }
         voice.onError = { [weak self] message in self?.showToast(message) }
+        spending.onDailyLimitReached = { [weak self] in self?.dailyLimitReached() }
+        spending.onLimitsChanged = { [weak self] in self?.workspace?.runs.spendingLimitsChanged() }
         NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
             guard let self else { return event }
             return self.handleKey(event)
@@ -126,7 +152,25 @@ final class BoardController: NSObject, ObservableObject {
         restored = true
         if let board = savedBoard {
             teams = board.teams ?? []
-            for record in board.tiles { addTile(record).start() }
+            var skipped: [TileRecord] = []
+            for record in board.tiles {
+                if let problem = Self.problem(reopening: record) {
+                    Log.warning("Didn't reopen \(record.name) (session \(record.sessionID.uuidString.lowercased())): \(problem)")
+                    skipped.append(record)
+                    continue
+                }
+                addTile(record).start()
+            }
+            // Teams whose every console was skipped go with them.
+            let emptied = Set(skipped.compactMap(\.teamID)).subtracting(tiles.compactMap(\.teamID))
+            teams.removeAll { emptied.contains($0.id) }
+            if !skipped.isEmpty {
+                let names = skipped.map(\.name)
+                let list = names.count <= 4 ? names.joined(separator: ", ") : names.prefix(3).joined(separator: ", ") + " and \(names.count - 3) more"
+                let why = skipped.count == 1 ? "its folder is gone, or its git worktree lost its repository"
+                    : "their folders are gone, or their git worktrees lost their repository"
+                startupProblems.append("Didn't reopen \(skipped.count) console\(skipped.count == 1 ? "" : "s") (\(list)): \(why). Their Claude conversations are still in Claude's history, and the session IDs are in the log (Help › Show Log).")
+            }
             for team in teams { refreshTeamFrame(team.id) }
             scrollView.magnification = board.magnification
             center(on: NSPoint(x: board.visibleCenterX, y: board.visibleCenterY))
@@ -137,6 +181,26 @@ final class BoardController: NSObject, ObservableObject {
         viewportChanged()
         revision += 1
         workspace?.runs.boardRestored()
+        if !startupProblems.isEmpty {
+            showError(startupProblems.joined(separator: "\n\n"))
+            startupProblems = []
+        }
+        // Once the board has settled, so the toast above shows first.
+        scheduleWorktreeSweep(after: 5)
+    }
+
+    /// Why a saved console can't start again: its folder is gone, or it's in a git worktree whose repository is
+    /// gone (git fails there, and Claude asks to trust it as a new folder). Nil when it can.
+    static func problem(reopening record: TileRecord) -> String? {
+        guard folderExists(record.cwd) else { return "its folder \(record.cwd) is gone" }
+        if let repository = record.worktreeOf, !folderExists(repository) { return "its repository \(repository) is gone" }
+        if WorktreeSweep.isOrphaned(record.cwd) { return "its git worktree \(record.cwd) lost its repository" }
+        return nil
+    }
+
+    static func folderExists(_ path: String) -> Bool {
+        var isFolder: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isFolder) && isFolder.boolValue
     }
 
     // MARK: Consoles
@@ -200,6 +264,7 @@ final class BoardController: NSObject, ObservableObject {
 
     func remove(_ tile: TileView) {
         if tile.runID != nil { workspace?.runs.consoleClosed(tile) }
+        if tile.runID != nil || tile.worktreeOf != nil { scheduleWorktreeSweep() }
         tile.stop()
         tile.removeFromSuperview()
         tiles.removeAll { $0 === tile }
@@ -344,6 +409,8 @@ final class BoardController: NSObject, ObservableObject {
         projectPath = url.path
         workspace = ProjectWorkspace.open(url.path)
         workspace?.runs.board = self
+        Log.info("Opened \(url.path)")
+        if workspace == nil, let problem = ProjectWorkspace.openFailure { showError(problem) }
         revision += 1
         scheduleSave()
     }
@@ -375,8 +442,11 @@ final class BoardController: NSObject, ObservableObject {
 
     func shutdown() {
         saveNow()
+        spending.save()
         for tile in tiles { tile.stop() }
         HookBridge.shared.stop()
+        Log.info("AgentBoard quit")
+        Log.flush()
     }
 
     func showToast(_ text: String) {
@@ -385,7 +455,8 @@ final class BoardController: NSObject, ObservableObject {
 
     /// A toast marked as an error, which stays long enough to read (or until clicked).
     func showError(_ text: String) {
-        show(Toast(text: text, isError: true), seconds: min(20, 8 + Double(text.count) / 30))
+        Log.error(text)
+        show(Toast(text: text, isError: true), seconds: min(30, 8 + Double(text.count) / 30))
     }
 
     func dismissToast() {

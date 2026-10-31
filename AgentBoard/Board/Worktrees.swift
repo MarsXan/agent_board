@@ -22,7 +22,7 @@ enum Worktrees {
         let slug = String(name.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "-" }.prefix(24))
         let label = "\(slug.isEmpty ? "agent" : slug)-\(suffix)"
         let branch = "agentboard/\(label)"
-        let path = NSHomeDirectory() + "/.agentboard/worktrees/\((top.output as NSString).lastPathComponent)/\(label)"
+        let path = WorktreeSweep.defaultRoot + "/\((top.output as NSString).lastPathComponent)/\(label)"
         let added = git(["-C", top.output, "worktree", "add", "-b", branch, path])
         guard added.status == 0 else {
             return .failure(Failure(errorDescription: added.error.isEmpty ? "git worktree add failed" : added.error))

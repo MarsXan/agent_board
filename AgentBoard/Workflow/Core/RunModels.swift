@@ -114,6 +114,16 @@ struct RunState: Codable, Equatable, Identifiable {
     var teamID: UUID?
     /// A person approved merging files under human-review-paths.
     var mergeApproved = false
+    /// What this run's agent steps have cost so far, in dollars (Claude's estimate). Optional, like the
+    /// fields below, so runs saved before spending was tracked still load.
+    var spent: Double?
+    /// The run's own spending limit once a person let it go past the standard one.
+    var allowance: Double?
+    /// Set while the run waits for a person to allow more spending; no agent step starts meanwhile.
+    var hold: SpendingHold?
+
+    /// Waiting at a step, or held for spending: either way it needs a person.
+    var needsPerson: Bool { status == .waiting || (hold != nil && !status.isFinished) }
 
     func node(_ id: String) -> NodeRunState { nodes[id] ?? NodeRunState() }
 

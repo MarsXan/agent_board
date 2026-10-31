@@ -89,10 +89,31 @@ enum BoardStore {
     static let supportDirectory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("AgentBoard")
 
+    /// What went wrong reading the saved board, to tell the person once the board is up.
+    private(set) static var loadProblem: String?
+
+    /// The saved board, or nil for a first launch. A board file that can't be read is copied aside first, since
+    /// the next save would replace it with an empty board.
     static func load() -> BoardRecord? {
-        guard let data = try? Data(contentsOf: fileURL) else { return nil }
-        return try? JSONDecoder().decode(BoardRecord.self, from: data)
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
+        do {
+            return try JSONDecoder().decode(BoardRecord.self, from: Data(contentsOf: fileURL))
+        } catch {
+            let formatter = DateFormatter()
+            formatter.dateFormat = "yyyyMMdd-HHmmss"
+            let backup = fileURL.deletingPathExtension()
+                .appendingPathExtension("unreadable-\(formatter.string(from: Date())).json")
+            Log.attempt("Couldn't keep a copy of the unreadable board") {
+                try FileManager.default.copyItem(at: fileURL, to: backup)
+            }
+            Log.error("Couldn't read the board at \(fileURL.path); kept a copy at \(backup.path)", error)
+            loadProblem = "Couldn't read your saved board, so AgentBoard started with an empty one. The old file is at \((backup.path as NSString).abbreviatingWithTildeInPath)."
+            return nil
+        }
     }
+
+    /// Spending limits and what was spent, beside the board (so a test board keeps its own).
+    static var spendingURL: URL { fileURL.deletingLastPathComponent().appendingPathComponent("spending.json") }
 
     static func save(_ record: BoardRecord) {
         do {
@@ -101,7 +122,7 @@ enum BoardStore {
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try encoder.encode(record).write(to: fileURL, options: .atomic)
         } catch {
-            NSLog("AgentBoard: could not save board: \(error)")
+            Log.error("Couldn't save the board to \(fileURL.path)", error)
         }
     }
 }

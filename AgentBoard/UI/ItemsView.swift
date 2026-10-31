@@ -120,7 +120,7 @@ struct ItemsView: View {
     }
 
     private var summary: String {
-        let waiting = runs.waitingRuns.count
+        let waiting = runs.needsYouRuns.count
         let active = runs.activeRuns.count
         var parts = ["\(workspace.items.count) item\(workspace.items.count == 1 ? "" : "s")"]
         if active > 0 { parts.append("\(active) running") }
@@ -150,6 +150,7 @@ struct ItemsView: View {
 
     private func column(for item: WorkItem) -> ItemColumn {
         guard let run = runs.latestRun(for: item.id) else { return .backlog }
+        if run.needsPerson { return .needsYou }
         switch run.status {
         case .waiting:
             return .needsYou
@@ -242,6 +243,7 @@ struct ItemCard: View {
 
     private var status: String {
         guard let run else { return "Not started · \(workspace.workflow(for: item)?.name ?? "no workflow")" }
+        if let hold = run.hold, !run.status.isFinished { return "Paused: \(hold.message)" }
         switch run.status {
         case .waiting: return run.waiting?.message ?? "Waiting for you"
         case .running:
@@ -285,6 +287,7 @@ struct ItemDetailView: View {
                     Text(item.body).font(.system(size: 12)).foregroundStyle(.secondary).textSelection(.enabled)
                 }
                 actions
+                if let run, let hold = run.hold, !run.status.isFinished { spendingHold(run, hold) }
                 if let run, let wait = run.waiting { gate(run, wait) }
                 if let run, let workflow { steps(run, workflow) }
                 children
@@ -302,7 +305,11 @@ struct ItemDetailView: View {
             HStack {
                 Label(item.kind.title, systemImage: item.kind.symbol).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
                 Badge(text: item.priority.rawValue)
-                if let run { Badge(text: run.status.rawValue, color: run.tint) }
+                if let run { Badge(text: run.hold != nil && !run.status.isFinished ? "paused" : run.status.rawValue, color: run.tint) }
+                if let run, let spent = run.spent, spent > 0 {
+                    Text(spendingText(run, spent)).font(.system(size: 10)).foregroundStyle(.secondary)
+                        .help("What this run's agents cost so far, as Claude estimates it")
+                }
                 Spacer()
                 Button(action: close) { Image(systemName: "xmark") }.buttonStyle(.borderless).help("Close")
             }
@@ -390,6 +397,30 @@ struct ItemDetailView: View {
                         .help("Run the step again, with your note")
                     Button("Cancel Run", role: .destructive) { answer(.rejected) }
                 }
+            }
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: Theme.needsYou).opacity(0.08)))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color(nsColor: Theme.needsYou).opacity(0.5)))
+    }
+
+    /// "$4.20 of $25"
+    private func spendingText(_ run: RunState, _ spent: Double) -> String {
+        Spending.dollars(spent) + (runs.limit(of: run).map { " of \(Spending.dollars($0))" } ?? "")
+    }
+
+    private func spendingHold(_ run: RunState, _ hold: SpendingHold) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Paused for spending", systemImage: "dollarsign.circle.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color(nsColor: Theme.needsYou))
+            Text(hold.message + ". Steps that were working are interrupted, and no new step starts until you allow more.")
+                .font(.system(size: 12)).textSelection(.enabled)
+            HStack {
+                // No Return shortcut: allowing more spending takes a deliberate click.
+                Button(runs.continueTitle(for: run)) { runs.continueSpending(run.id) }
+                    .help("Interrupted steps carry on where they were")
+                Button("Cancel Run", role: .destructive) { runs.cancel(run.id) }
             }
         }
         .padding(14)

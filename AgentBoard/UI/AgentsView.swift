@@ -138,7 +138,11 @@ struct AgentsView: View {
             : "\(workflows.joined(separator: ", ")) use\(workflows.count == 1 ? "s" : "") this agent; those steps will need another one."
         Prompts.confirm(in: board.window, title: "Delete \(AgentRole(name: name).title)?", message: message, confirm: "Delete") { confirmed in
             guard confirmed else { return }
-            try? workspace.deleteRole(name)
+            do {
+                try workspace.deleteRole(name)
+            } catch {
+                board.showError("Couldn't delete \(name): \(error.localizedDescription)")
+            }
             draft = nil
             originalName = nil
         }
@@ -151,8 +155,12 @@ struct AgentsView: View {
 
     private func importPackAgents() {
         let agents = packAgents
-        let saved = agents.filter { (try? workspace.save($0)) != nil }
-        board.showToast("Added \(saved.map(\.name).joined(separator: ", "))")
+        let saved = agents.filter { agent in Log.attempt("Couldn't add the agent \(agent.name)") { try workspace.save(agent) } != nil }
+        if saved.count < agents.count {
+            board.showError("Added \(saved.count) of \(agents.count) agents; see the log (Help › Show Log) for why the rest failed")
+        } else {
+            board.showToast("Added \(saved.map(\.name).joined(separator: ", "))")
+        }
     }
 
     private func importAgents() {
@@ -178,12 +186,13 @@ struct AgentsView: View {
         var imported = 0
         var skipped: [String] = []
         for file in files {
-            guard let text = try? String(contentsOf: file, encoding: .utf8), var role = try? RoleCodec.decode(text, fileName: file.lastPathComponent) else {
+            guard let text = Log.attempt("Couldn't read \(file.path)", { try String(contentsOf: file, encoding: .utf8) }),
+                  var role = Log.attempt("Couldn't import \(file.path)", { try RoleCodec.decode(text, fileName: file.lastPathComponent) }) else {
                 skipped.append(file.lastPathComponent)
                 continue
             }
             if workspace.role(role.name) != nil { role.name += "-imported" }
-            if (try? workspace.save(role)) != nil { imported += 1 }
+            if Log.attempt("Couldn't save the imported agent \(role.name)", { try workspace.save(role) }) != nil { imported += 1 }
         }
         board.showToast("Imported \(imported) agent\(imported == 1 ? "" : "s")" + (skipped.isEmpty ? "" : "; skipped \(skipped.joined(separator: ", ")) (no front matter)"))
     }

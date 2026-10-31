@@ -59,7 +59,24 @@ To work in Xcode, run `xcodegen generate` and open the project. Xcode asks once 
 **Tidy** (⌥⌘L) lays teams out in blocks.
 
 **Settings** (gear chip), for consoles started afterwards: which CLI new consoles run (Claude Code, Codex, Gemini CLI,
-or a shell), Claude's permission mode, and whether each new console gets its own git worktree.
+or a shell), Claude's permission mode, and whether each new console gets its own git worktree. The same menu sets the
+**spending limits** and shows what was spent today.
+
+### Spending limits
+
+AgentBoard counts what its Claude sessions cost, using Claude Code's own estimate. Each console's status line reports
+its session's `cost.total_cost_usd`, and the designer and orchestrator report what their `claude -p` calls cost.
+On a Claude subscription this is what the usage would cost, not what you pay.
+
+- **Per run** (default $25): when a run's agent steps reach it, the run pauses. Steps that are working get interrupted,
+  and no new step starts. The item shows **Paused for spending**, and the Items badge, the dock badge and a
+  notification tell you. **Allow $25 More** (or `/factory approve`) lets the interrupted steps carry on where they were.
+- **Per day** (default $100): when everything AgentBoard spent today reaches it, every run pauses the same way, and the
+  designer and orchestrator won't start. Consoles you started yourself keep working; you get one warning.
+  **Raise Today's Limit** adds another day's limit, for today only.
+- Either limit can be off. They're saved with today's spending in `spending.json` beside the board file.
+
+Your own Claude status line still shows: AgentBoard's status line records the cost, then runs yours.
 
 ## Workflows
 
@@ -181,6 +198,8 @@ made) and `end`.
   and any other repository gets a local merge, through a temporary worktree when your checkout isn't on `main`.
   Changes that touch a human-review path (payments, auth, migrations, infrastructure…) wait for you first.
 - Runs survive a relaunch: the consoles resume their sessions and the steps carry on.
+- A run's worktree is removed once the run is done or deleted and no console works in it. The branch stays, and git
+  keeps a worktree that has uncommitted changes. A failed or cancelled run keeps its worktree for a retry.
 - New projects default to Sonnet, medium effort and the `auto` permission mode for speed. Agents and single steps
   override them.
 
@@ -213,13 +232,22 @@ A pack is a Claude Code plugin folder. A step loads its agent's packs and the pa
 - **The orchestrator** runs `claude -p` in the project folder with editing tools disallowed, gets back JSON assignments,
   and shows them for review. Nothing is sent until you press Send.
 - **Worktrees** go in `~/.agentboard/worktrees/<repo>/` on branches named `agentboard/<console>-<id>`. They're left in place
-  when a console closes, so no work is lost; remove them with `git worktree remove`.
+  when a console closes, so no work is lost; remove them with `git worktree remove`. A worktree whose repository was
+  deleted or moved goes to the Trash at the next launch, since git can't use it and Claude would ask to trust it as a
+  new folder.
+- **Reopening the board**: consoles whose folder is gone, or whose worktree lost its repository, aren't reopened, and a
+  missing project folder falls back to your home folder. A message says what was skipped, and their session IDs go to
+  the log. A board file that can't be read is copied aside before an empty board replaces it.
+- **The log** is at `~/Library/Logs/AgentBoard/agentboard.log` (**Help › Show Log**), and in Console.app under
+  `com.marsxan.AgentBoard`. Errors you see, failed saves and reads, runs that stop or pause, spending and worktree
+  cleanup all go there. After a crash, the next launch points to macOS's crash report.
 - **Notifications**: when the app is in the background, a console that needs you or finishes posts a notification;
   the dock badge counts consoles that need you.
 - The PATH comes from your interactive login shell (`zsh -l -i`), so `claude` is found even when the app is opened from Finder.
 - Closing a tile hangs up its terminal, which stops the agent too.
 - The board (tiles, teams, folder, zoom, settings) is saved to `~/Library/Application Support/AgentBoard/board.json`.
-  Set `AGENTBOARD_BOARD_FILE` to use a different file.
+  Set `AGENTBOARD_BOARD_FILE` to use a different file, `AGENTBOARD_WORKTREES` for another worktrees folder, and
+  `AGENTBOARD_LOG_FILE` for another log.
 
 Every console is a full agent process (Claude Code uses about 190 MB of memory when idle), and every agent counts
 against your plan's usage limits.
@@ -232,9 +260,9 @@ xcodebuild test -project AgentBoard.xcodeproj -scheme AgentBoard -derivedDataPat
   -only-testing:AgentBoardTests
 ```
 
-The tests cover `AgentBoard/Workflow/Core` (models, files, rules, the engine, the designer's repairs and packs) without
-launching the app. `scripts/dev/` drives a second AgentBoard on a scratch board, so your own board is untouched:
-`test-instance.sh` opens it and prints its PID, `axtool` presses its buttons and fills its fields through Accessibility,
+The tests cover `AgentBoard/Workflow/Core` (models, files, rules, the engine, the designer's repairs and packs, spending,
+worktree cleanup and the log) without launching the app. `scripts/dev/` drives a second AgentBoard on a scratch board,
+so your own board is untouched: `test-instance.sh` opens it (with its own worktrees folder and log) and prints its PID, `axtool` presses its buttons and fills its fields through Accessibility,
 `shot.sh` screenshots it, and `trust.exp` accepts Claude's folder-trust prompt in a test folder.
 
 ## Known limits

@@ -207,8 +207,8 @@ enum StepPrompt {
         "You ended without the verdict JSON. Finish the task in \(taskFile) now, and end your reply with the JSON block it describes (verdict: \(verdicts.joined(separator: " or ")))."
     }
 
-    static func resume(taskFile: String) -> String {
-        "AgentBoard restarted while you were working. Re-read your task in \(taskFile), finish it, and end your reply with the JSON block it describes."
+    static func resume(taskFile: String, because reason: String = "AgentBoard restarted while you were working") -> String {
+        "\(reason). Re-read your task in \(taskFile), finish it, and end your reply with the JSON block it describes."
     }
 
     /// Who the agent is in this run; added to the role's own system prompt.

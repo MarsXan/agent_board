@@ -24,6 +24,10 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         post(title: title, body: body, userInfo: ["run": runID])
     }
 
+    func post(title: String, body: String) {
+        post(title: title, body: body, userInfo: [:])
+    }
+
     private func post(title: String, body: String, userInfo: [String: String]) {
         let content = UNMutableNotificationContent()
         content.title = title

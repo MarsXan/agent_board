@@ -56,7 +56,7 @@ extension BoardController {
     }
 
     func updateBadge() {
-        let waiting = workspace?.runs.waitingRuns.count ?? 0
+        let waiting = workspace?.runs.needsYouRuns.count ?? 0
         Notifier.shared.setBadge(count: tiles.filter { $0.status == .needsYou }.count + waiting)
     }
 
@@ -69,12 +69,13 @@ extension BoardController {
     }
 
     func runFinished(run: RunState, item: WorkItem) {
-        let outcome: String
+        var outcome: String
         switch run.status {
         case .done: outcome = run.pullRequestURL.map { "pull request \($0)" } ?? "done"
         case .cancelled: outcome = "stopped"
         default: outcome = run.status.rawValue
         }
+        if let spent = run.spent, spent > 0 { outcome += ", \(Spending.dollars(spent))" }
         showToast("\(item.title): \(outcome)")
         updateBadge()
         if !NSApp.isActive { Notifier.shared.post(title: item.title, body: "The \(item.kind.rawValue) is \(outcome).", runID: run.id) }
@@ -193,7 +194,7 @@ extension BoardController {
         if running > 0 {
             message += " \(running) run\(running == 1 ? " stops" : "s stop"), interrupting \(running == 1 ? "its" : "their") consoles."
         }
-        message += " Branches, worktrees and consoles stay."
+        message += " Branches and consoles stay; worktrees without uncommitted changes go once their consoles are closed."
         Prompts.confirm(in: window, title: title, message: message,
                         confirm: all.count == 1 ? "Delete" : "Delete \(all.count)") { [weak self] confirmed in
             guard confirmed, let self else { return }
@@ -237,7 +238,7 @@ extension BoardController {
         case "status":
             showToast(statusSummary())
         case "approve", "reject", "back", "cancel":
-            let candidates = action == "cancel" ? workspace.runs.activeRuns : workspace.runs.waitingRuns
+            let candidates = action == "cancel" ? workspace.runs.activeRuns : workspace.runs.needsYouRuns
             guard let (run, note) = pickRun(candidates, rest) else { return }
             switch action {
             case "approve": workspace.runs.answer(run.id, .approved, note: note)
@@ -257,6 +258,7 @@ extension BoardController {
         return active.map { run in
             let title = workspace.item(run.itemID)?.title ?? run.itemID
             if let wait = run.waiting { return "\(title): waiting for you (\(wait.message))" }
+            if let hold = run.hold { return "\(title): paused (\(hold.message))" }
             let steps = run.activeNodes.map { workspace.runs.title(of: $0, in: run) }
             return "\(title): \(steps.isEmpty ? "starting" : steps.joined(separator: ", "))"
         }.joined(separator: " · ")

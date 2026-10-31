@@ -53,7 +53,7 @@ struct ModeSwitcher: View {
 
     private var waiting: Int {
         _ = board.revision
-        return board.workspace?.runs.waitingRuns.count ?? 0
+        return board.workspace?.runs.needsYouRuns.count ?? 0
     }
 }
 
@@ -125,7 +125,8 @@ struct Badge: View {
 extension RunState {
     /// Color for the run's state on cards and badges.
     var tint: Color {
-        switch status {
+        if hold != nil, !status.isFinished { return Color(nsColor: Theme.needsYou) }
+        return switch status {
         case .running: Color(nsColor: Theme.working)
         case .waiting: Color(nsColor: Theme.needsYou)
         case .done: Color(nsColor: Theme.done)

@@ -38,7 +38,10 @@ enum AgentLauncher {
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         process.standardInput = FileHandle.nullDevice
-        do { try process.run() } catch { return nil }
+        do { try process.run() } catch {
+            Log.error("Couldn't run \(shell) to read your PATH; using a standard one", error)
+            return nil
+        }
 
         // Read on another queue so a slow or hanging shell profile can't stall launch for more than a few seconds.
         var data = Data()
@@ -49,6 +52,7 @@ enum AgentLauncher {
         }
         guard done.wait(timeout: .now() + 5) == .success else {
             process.terminate()
+            Log.warning("Your shell took over 5 seconds to print its PATH; using a standard one")
             return nil
         }
         let parts = String(decoding: data, as: UTF8.self).components(separatedBy: marker)

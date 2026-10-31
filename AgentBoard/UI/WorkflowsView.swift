@@ -146,7 +146,11 @@ struct WorkflowsView: View {
         Prompts.confirm(in: board.window, title: "Delete \(workflow.name)?", message: "This deletes .agentboard/workflows/\(id).yml. Runs already started keep going.",
                         confirm: "Delete") { confirmed in
             guard confirmed else { return }
-            try? workspace.deleteWorkflow(id)
+            do {
+                try workspace.deleteWorkflow(id)
+            } catch {
+                board.showError("Couldn't delete \(workflow.name): \(error.localizedDescription)")
+            }
             selectedID = workspace.workflows.first?.id
             open(selectedID)
         }
