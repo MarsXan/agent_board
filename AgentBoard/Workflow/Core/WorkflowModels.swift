@@ -55,6 +55,15 @@ struct AgentSettings: Equatable, Codable {
     static let efforts = ["low", "medium", "high", "xhigh", "max"]
     static let permissions = ["manual", "acceptEdits", "auto", "plan", "dontAsk", "bypassPermissions"]
 
+    /// The model a step runs on: its own, else its agent's, else the project's. A small item runs on Sonnet at most
+    /// (Opus and Fable are for hard work), unless the step itself names its model.
+    static func model(step: String?, role: String?, project: String?, size: ItemSize?) -> String? {
+        if let step { return step }
+        let inherited = role ?? project
+        guard size == .small, let inherited, ["opus", "fable"].contains(where: inherited.lowercased().hasPrefix) else { return inherited }
+        return "sonnet"
+    }
+
     /// The effort a step runs at: its own, else its agent's, else the project's. A small item runs at medium at
     /// most, unless the step itself sets its effort.
     static func effort(step: String?, role: String?, project: String?, size: ItemSize?) -> String? {

@@ -130,15 +130,29 @@ sooner, and an expired login, a billing problem or a refused request stops the r
 ### The designer
 
 You describe the idea, tick the parts it needs (backend, admin dashboard, web app, game server, iOS, Android, Flutter,
-React Native, Kotlin Multiplatform, devops), and pick a quality bar and a model budget. One `claude -p` call with Opus at
-high effort and read-only tools, held to a JSON schema, proposes:
+React Native, Kotlin Multiplatform, devops), and say how big it is. The size, guessed from what you write until you pick
+one, decides how much process the idea gets:
+
+- **Small** (one screen or tool: a calculator, a timer, a script): no design at all. **Build It** runs the Quick build
+  workflow: one builder makes the whole thing with its tests, then the checks, one code review and a merge. The first
+  checks find the components the builder made (an XcodeGen project is generated before its tests run). A simple
+  calculator used to go through a PRD, an architecture with 11 decision records, two reviews, a 13-item backlog and 51
+  agent steps (12.8 million tokens); now it's one builder session and one review.
+- **Medium** (an app with a few features): a design with Sonnet, asking for a one-page spec instead of a PRD and
+  decision records, three to six backlog items, and a light pipeline for each (builder, checks, one code review; specs
+  and further reviewers only for medium and large items, an approver only for large ones).
+- **Large** (a product with several parts): the full design below.
+
+For medium and large ideas you also pick a quality bar and a model budget. One `claude -p` call with read-only tools
+(Sonnet for a medium idea, Opus at high effort for a large one), held to a JSON schema, proposes:
 
 - the components, with real check commands for their stack;
 - the team, with a model and effort per agent by how costly a mistake is in that role. Opus goes to the spec,
   architecture, security and the approver, Sonnet to builders and routine reviews, and Haiku to triage and docs;
 - the idea, feature, bug, chore, release and hotfix workflows. Only parts the project has get reviewers, so there are
   no UI reviewers without a UI;
-- a first backlog, ordered so foundations come first.
+- a first backlog, ordered so foundations come first. Items keep that order, and when the design names no
+  dependencies at all they're built one at a time, since nothing says which can safely go side by side.
 
 A step that names an agent nobody defined gets the built-in one, and an invalid workflow is replaced by the built-in.
 The review screen lists every repair. A four-part design takes about 7 minutes and costs about $2 (the review shows
@@ -215,12 +229,15 @@ made) and `end`.
   `claude --agents '<the agent>' --agent <name> --model … --effort … --permission-mode … --plugin-dir …`.
   It writes the step's task to a file, with the item, earlier steps, feedback to address and the verdict to end with.
   The console gets one line: "Read your task in … and do it". Delivery is confirmed through Claude's hooks and retried.
-  The verdict JSON comes from the Stop hook, and a step that forgets it gets one reminder.
+  The verdict JSON comes from the Stop hook, and a step that forgets it gets one reminder. The task tells an agent that
+  may escalate to decide details and open choices itself, saying what it chose, and to escalate only when it can't go
+  on (an item it builds on isn't there yet, missing access, requirements that change what the product is).
 - Items have a size: small, medium or large. A step can run for some sizes only (`sizes: [medium, large]`) and passes
   at once for the others, so a small feature runs just the builder, the checks and the code review, a medium one adds
   the spec and the security, UX and UI reviews, and a large one adds the approver. Small items also run at medium
   effort at most, unless a step sets its own. You can pick the size for a new item; the planner and the designer size
-  backlog items; an item without one gets it from its first step, and until then every step runs.
+  backlog items; an item without one gets it from its first step, and until then every step runs. Small items also run
+  on Sonnet at most where their agent would use Opus (or Fable), unless a step names its own model.
 - Every agent step's task starts with a **code map** of the branch it works on: each component's folders with how many
   files they hold, its key files (entry points, manifests, schemas), the docs (PRD, architecture, ADRs, specs,
   `CLAUDE.md`) and where work happened lately, with every folder and its files in `codemap.md` in the run's folder.

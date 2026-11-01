@@ -86,6 +86,10 @@ case "set":
     AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
     let result = AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, args[4] as CFString)
     print("set: \(result.rawValue)")
+case "value":
+    // The text of the first field or text area with this role, like AXTextArea: for fields that have no title.
+    guard let field = walk(app, { element, _ in text(element, kAXRoleAttribute) == args[3] }) else { print("no \(args[3])"); exit(1) }
+    print(text(field, kAXValueAttribute) ?? "")
 case "confirm":
     guard let field = find(role: ["AXTextField"], name: args[3]) else { print("no field \(args[3])"); exit(1) }
     print("confirm: \(AXUIElementPerformAction(field, kAXConfirmAction as CFString).rawValue)")

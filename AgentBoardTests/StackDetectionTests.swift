@@ -31,6 +31,20 @@ final class StackDetectionTests: XCTestCase {
         XCTAssertEqual(component?.checks.map(\.value), checks, file: file, line: line)
     }
 
+    func testXcodeGenProjectsAreGeneratedBeforeTheirChecks() throws {
+        let ios = try XCTUnwrap(try project("calc", ["project.yml": "name: Calculator\ntargets:\n  Calculator:\n    type: application\n    platform: iOS\n",
+                                                     "CalculatorTests/": ""]))
+        XCTAssertEqual(ios.kind, "mobile-ios")
+        XCTAssertEqual(ios.stack, "iOS, XcodeGen")
+        let test = try XCTUnwrap(ios.checks.first?.value)
+        XCTAssertTrue(test.hasPrefix("xcodegen generate --quiet && xcodebuild -project 'Calculator.xcodeproj' -scheme 'Calculator'"), test)
+        XCTAssertTrue(test.hasSuffix(" test"), "it has a test folder, so its tests run on a simulator")
+        let mac = try XCTUnwrap(try project("tool", ["project.yml": "name: Tool\ntargets:\n  Tool:\n    platform: macOS\n"]))
+        XCTAssertEqual(mac.kind, "desktop")
+        XCTAssertTrue(mac.checks.allSatisfy { $0.value.hasPrefix("xcodegen generate --quiet && ") })
+        XCTAssertNil(try project("notes", ["project.yml": "name: Notes\ncomponents: []\n"]), "a project.yml without targets isn't XcodeGen's")
+    }
+
     func testBackends() throws {
         assert(try project("spring", ["pom.xml": "<artifactId>spring-boot-starter-web</artifactId>", "mvnw": ""]),
                kind: "backend", stack: "Java, Spring Boot, Maven", checks: ["./mvnw -q test", "./mvnw -q -DskipTests package"])

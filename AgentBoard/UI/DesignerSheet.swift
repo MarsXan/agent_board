@@ -9,6 +9,9 @@ final class DesignerModel: ObservableObject {
     @Published var stack = ""
     @Published var quality = "product"
     @Published var budget = "balanced"
+    /// How much process the idea gets; a guess from the idea until the person picks one.
+    @Published var scope = IdeaScope.medium
+    @Published var scopeChosen = false
     /// Other folders the product already has code in.
     @Published var repositories: [URL] = []
     @Published private(set) var isDesigning = false
@@ -25,6 +28,7 @@ final class DesignerModel: ObservableObject {
 
     init(idea: String = "") {
         self.idea = idea
+        scope = IdeaScope.suggest(idea: idea, parts: [])
     }
 
     static let partChoices: [(title: String, kind: String)] = [
@@ -39,7 +43,7 @@ final class DesignerModel: ObservableObject {
         existing += WorkflowDesigner.components(inRepositories: repositories, from: workspace.root).filter { !known.contains($0.path) }
         return DesignRequest(projectName: workspace.config.name, idea: idea.trimmingCharacters(in: .whitespacesAndNewlines),
                              parts: Self.partChoices.map(\.kind).filter(parts.contains), stack: stack,
-                             quality: quality, budget: budget, existing: existing,
+                             quality: quality, budget: budget, scope: scope.rawValue, existing: existing,
                              mobileToolkit: MobileToolkit.installedFolder != nil || workspace.config.packs.contains { $0.name == "mobile-core" },
                              repositories: repositories.map(\.path))
     }
@@ -53,7 +57,8 @@ final class DesignerModel: ObservableObject {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         process.arguments = ["claude", "-p", WorkflowDesigner.prompt(request), "--output-format", "stream-json", "--verbose",
-                             "--include-partial-messages", "--json-schema", WorkflowDesigner.schema, "--model", "opus",
+                             // A medium idea's design is smaller, and Sonnet writes it in a fraction of Opus's time.
+                             "--include-partial-messages", "--json-schema", WorkflowDesigner.schema, "--model", request.scope == "medium" ? "sonnet" : "opus",
                              "--effort", "high", "--no-session-persistence", "--tools", "Read,Glob,Grep"]
             + repositories.flatMap { ["--add-dir", $0.path] }
             + Self.leanArguments()
@@ -288,6 +293,17 @@ struct DesignerSheet: View {
                     Text("Who it's for, what they do with it, and anything you already know: platforms, scale, payments, languages.")
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                 }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Size").font(.system(size: 12, weight: .semibold))
+                    Picker("Size", selection: Binding(get: { model.scope }, set: { model.scope = $0; model.scopeChosen = true })) {
+                        ForEach(IdeaScope.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 300)
+                    Text(model.scope.help + (model.scopeChosen ? "" : " A guess from your idea: change it if it's wrong."))
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                }
                 VStack(alignment: .leading, spacing: 8) {
                     Text("What it needs").font(.system(size: 12, weight: .semibold))
                     FlexibleRow(items: DesignerModel.partChoices.map(\.kind)) { kind in
@@ -306,45 +322,47 @@ struct DesignerSheet: View {
                     TextField("NestJS, Postgres, Redis, React admin, Docker Compose on a VPS", text: $model.stack)
                         .textFieldStyle(.roundedBorder)
                 }
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Existing repositories (optional)").font(.system(size: 12, weight: .semibold))
-                    ForEach(model.repositories, id: \.self) { repository in
-                        HStack(spacing: 6) {
-                            Image(systemName: "folder").font(.system(size: 11)).foregroundStyle(.secondary)
-                            Text((repository.path as NSString).abbreviatingWithTildeInPath)
-                                .font(.system(size: 11, design: .monospaced)).lineLimit(1).truncationMode(.head)
-                            Spacer()
-                            Button { model.repositories.removeAll { $0 == repository } } label: { Image(systemName: "minus.circle") }
-                                .buttonStyle(.borderless)
-                                .help("Remove")
-                        }
-                    }
-                    Button("Add Repository…", action: addRepositories)
-                    Text("Other folders the product already has code in, such as a separate backend. The designer reads them, and their components join the project.")
-                        .font(.system(size: 11)).foregroundStyle(.secondary)
-                }
-                HStack(alignment: .top, spacing: 24) {
+                if model.scope != .small {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Quality bar").font(.system(size: 12, weight: .semibold))
-                        Picker("Quality", selection: $model.quality) {
-                            Text("Prototype").tag("prototype")
-                            Text("Product").tag("product")
-                            Text("Critical").tag("critical")
+                        Text("Existing repositories (optional)").font(.system(size: 12, weight: .semibold))
+                        ForEach(model.repositories, id: \.self) { repository in
+                            HStack(spacing: 6) {
+                                Image(systemName: "folder").font(.system(size: 11)).foregroundStyle(.secondary)
+                                Text((repository.path as NSString).abbreviatingWithTildeInPath)
+                                    .font(.system(size: 11, design: .monospaced)).lineLimit(1).truncationMode(.head)
+                                Spacer()
+                                Button { model.repositories.removeAll { $0 == repository } } label: { Image(systemName: "minus.circle") }
+                                    .buttonStyle(.borderless)
+                                    .help("Remove")
+                            }
                         }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        Text(qualityHelp).font(.system(size: 10)).foregroundStyle(.secondary).frame(width: 300, alignment: .leading)
+                        Button("Add Repository…", action: addRepositories)
+                        Text("Other folders the product already has code in, such as a separate backend. The designer reads them, and their components join the project.")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
                     }
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Model budget").font(.system(size: 12, weight: .semibold))
-                        Picker("Budget", selection: $model.budget) {
-                            Text("Economy").tag("economy")
-                            Text("Balanced").tag("balanced")
-                            Text("Best").tag("best")
+                    HStack(alignment: .top, spacing: 24) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Quality bar").font(.system(size: 12, weight: .semibold))
+                            Picker("Quality", selection: $model.quality) {
+                                Text("Prototype").tag("prototype")
+                                Text("Product").tag("product")
+                                Text("Critical").tag("critical")
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            Text(qualityHelp).font(.system(size: 10)).foregroundStyle(.secondary).frame(width: 300, alignment: .leading)
                         }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        Text(budgetHelp).font(.system(size: 10)).foregroundStyle(.secondary).frame(width: 300, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Model budget").font(.system(size: 12, weight: .semibold))
+                            Picker("Budget", selection: $model.budget) {
+                                Text("Economy").tag("economy")
+                                Text("Balanced").tag("balanced")
+                                Text("Best").tag("best")
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            Text(budgetHelp).font(.system(size: 10)).foregroundStyle(.secondary).frame(width: 300, alignment: .leading)
+                        }
                     }
                 }
                 if let failure = model.failure {
@@ -353,6 +371,14 @@ struct DesignerSheet: View {
             }
             .padding(20)
         }
+        .onChange(of: model.idea) { _, _ in suggestScope() }
+        .onChange(of: model.parts) { _, _ in suggestScope() }
+    }
+
+    /// Until the person picks a size, it follows what they write.
+    private func suggestScope() {
+        guard !model.scopeChosen else { return }
+        model.scope = IdeaScope.suggest(idea: model.idea, parts: model.parts)
     }
 
     private func addRepositories() {
@@ -541,11 +567,30 @@ struct DesignerSheet: View {
             } else if let proposal = model.proposal {
                 Button("Save") { save(proposal, start: false) }
                 Button("Save and Start") { save(proposal, start: true) }.keyboardShortcut(.defaultAction)
+            } else if model.scope == .small {
+                Button("Build It") { buildQuick() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(model.idea.trimmingCharacters(in: .whitespacesAndNewlines).count < 10)
+                    .help("One agent builds it with tests, then checks, a code review and a merge, with no design first")
             } else {
                 Button("Design Team and Workflows") { model.design(for: workspace) }
                     .keyboardShortcut(.defaultAction)
                     .disabled(model.idea.trimmingCharacters(in: .whitespacesAndNewlines).count < 10)
             }
+        }
+    }
+
+    /// A small idea: the Quick build workflow runs at once, with no design.
+    private func buildQuick() {
+        do {
+            let idea = model.idea.trimmingCharacters(in: .whitespacesAndNewlines)
+            let parts = DesignerModel.partChoices.filter { model.parts.contains($0.kind) }.map(\.title)
+            let item = try workspace.startQuick(idea: idea, parts: parts, stack: model.stack.trimmingCharacters(in: .whitespaces))
+            dismiss()
+            board.startRun(item)
+            board.mode = .items
+        } catch {
+            board.showError("Couldn't start the build: \(error.localizedDescription)")
         }
     }
 

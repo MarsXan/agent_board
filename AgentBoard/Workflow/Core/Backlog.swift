@@ -38,7 +38,10 @@ enum Backlog {
                      status: (String) -> RunStatus?, exists: (String) -> Bool) -> Plan {
         var plan = Plan()
         let pending = children.filter { !started.contains($0.id) && status($0.id) != .done }
-        var free = max(1, parallel) - active
+        // Without a single dependency, nothing says which items are safe to build side by side (a planner that
+        // didn't say, or one from before dependencies), so they go one at a time, in the planned order.
+        let planned = children.contains { !$0.dependsOn.isEmpty }
+        var free = (planned ? max(1, parallel) : 1) - active
         for item in pending {
             let unmet = item.dependsOn.filter { exists($0) && status($0) != .done }
             if unmet.isEmpty, free > 0 {

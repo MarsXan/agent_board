@@ -11,6 +11,8 @@ struct DesignRequest {
     var quality = "product"
     /// economy | balanced | best
     var budget = "balanced"
+    /// medium | large: how much process the idea gets (a small one is built without a design).
+    var scope = "large"
     /// Components already in the project folder.
     var existing: [ProjectComponent] = []
     /// mobile-coding-agents is installed or already in the project's packs.
@@ -82,8 +84,10 @@ enum WorkflowDesigner {
         case "critical": "critical: strict reviews on every change (security, data migrations, and the reviewers each part needs), tests before code, and a person approves every merge"
         default: "product: a spec, tests with the code, parallel reviews for what the change touches, an approver, and a person for escalations and risky paths"
         }
+        let medium = request.scope == "medium"
         let budget: String = switch request.budget {
         case "economy": "economy: haiku and sonnet with low or medium effort; opus only for the architect and the approver"
+        case "balanced" where medium: "balanced for an app this size: sonnet with medium effort for builders, reviewers and the spec; opus with high effort only for the planner; haiku with low effort for docs"
         case "best": "best: opus for builders and reviewers too, with high effort, and xhigh for architecture, security and the approver"
         default: "balanced: opus with high effort where mistakes are costly (spec, architecture, security, approver, hard fixes); sonnet with medium effort for builders and routine reviews; haiku with low effort for triage and docs"
         }
@@ -170,16 +174,26 @@ enum WorkflowDesigner {
         or UI reviewers without a user interface; API-contract, migration and performance reviewers for a backend; \
         infrastructure review for devops; accessibility and release checks for mobile; for realtime or multiplayer games, a \
         game-logic reviewer for fairness, cheating and server authority.
-        3. workflows with these ids: idea (PRD, then architecture with reviews, a backlog, a skeleton that passes its \
-        checks, a merge, then the backlog through the feature workflow), feature, bug (a failing test before the fix), chore, \
-        release and hotfix. Shape each one to this project and the quality bar. Builders and fixers resume their session. \
-        Reviews run in parallel into a join. Bound every loop. Agent steps that work on one component set `component`.
-        4. backlog: 6 to 15 items for the first milestone, ordered so foundations come first, each small enough for one \
-        pull request, with acceptance criteria in the body. In dependsOn, name the earlier items (by title) that must be \
-        merged before an item can start; leave it empty for items that can be built alongside others, and keep chains short.
+        3. workflows with these ids: \(medium ? mediumIdea : largeIdea), feature, bug (a failing test before the fix), \
+        chore, release and hotfix. Shape each one to this project and the quality bar. Builders and fixers resume their \
+        session. Reviews run in parallel into a join. Bound every loop. Agent steps that work on one component set \
+        `component`.\(medium ? " " + mediumProcess : "")
+        4. backlog: \(medium ? "3 to 6" : "6 to 15") items for the first milestone, ordered so foundations come first, each \
+        small enough for one pull request, with acceptance criteria in the body. In dependsOn, name the earlier items (by \
+        title) that must be merged before an item can start; leave it empty for items that can be built alongside others, \
+        and keep chains short.
         5. notes: three to six sentences on the key choices.
         """
     }
+
+    private static let largeIdea = "idea (PRD, then architecture with reviews, a backlog, a skeleton that passes its "
+        + "checks, a merge, then the backlog through the feature workflow)"
+    private static let mediumIdea = "idea (a one-page spec of what to build, for whom, and its acceptance criteria, with "
+        + "no PRD, ADRs or separate architecture reviews; then a backlog, a skeleton that passes its checks, a merge, and "
+        + "the backlog through the feature workflow)"
+    private static let mediumProcess = "This is a medium-sized app, so keep the process light: every item gets its builder, "
+        + "the checks and one code review; a spec step and any further reviewers run only for medium and large items "
+        + "(`sizes`), an approver only for large ones, and no human gates between the idea's steps."
 
     /// Turns the designer's JSON into files, then makes every workflow valid: missing roles come from the
     /// built-ins, a workflow that still fails is replaced by the built-in one, and missing workflows are added.

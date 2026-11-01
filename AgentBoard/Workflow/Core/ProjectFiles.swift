@@ -267,6 +267,18 @@ enum ComponentDetector {
         if has("Package.swift") {
             return make("backend", ["Swift package"], [("test", "swift test"), ("build", "swift build")])
         }
+        if has("project.yml"), read("project.yml").contains("targets:") {
+            // An XcodeGen project: the Xcode project is generated and often not committed, so a fresh worktree has
+            // none until the check makes it.
+            let spec = read("project.yml")
+            let named = spec.split(separator: "\n").first { $0.hasPrefix("name:") }
+                .map { $0.dropFirst(5).trimmingCharacters(in: CharacterSet(charactersIn: " \"'")) }
+            let container = (named.flatMap { $0.isEmpty ? nil : $0 } ?? folder.lastPathComponent) + ".xcodeproj"
+            let mac = spec.contains("platform: macOS") && !spec.contains("platform: iOS")
+            let checks = mac ? macChecks(container: container, folders: contents) : xcodeChecks(container: container, folders: contents)
+            return ProjectComponent(id: id, kind: mac ? "desktop" : "mobile-ios", path: path, stack: mac ? "macOS, XcodeGen" : "iOS, XcodeGen",
+                                    checks: checks.map { NamedValue(name: $0.name, value: "xcodegen generate --quiet && " + $0.value) })
+        }
         if let container = contents.first(where: { $0.hasSuffix(".xcworkspace") }) ?? contents.first(where: { $0.hasSuffix(".xcodeproj") }) {
             // A Mac app is a desktop app, checked on the Mac rather than an iPhone simulator.
             let project = contents.first { $0.hasSuffix(".xcodeproj") }.map { read($0 + "/project.pbxproj") } ?? ""

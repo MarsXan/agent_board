@@ -151,14 +151,18 @@ final class ProjectWorkspace: ObservableObject {
     // MARK: Changes
 
     @discardableResult
+    /// `created` keeps a backlog in its planned order: items written in the same second would otherwise tie, and
+    /// fall back to the order of their ids.
     func addItem(kind: ItemKind, title: String, body: String = "", priority: ItemPriority = .medium, size: ItemSize? = nil,
-                 components: [String] = [], parent: String? = nil) throws -> WorkItem {
+                 components: [String] = [], parent: String? = nil, workflow: String? = nil, created: Date? = nil) throws -> WorkItem {
         var item = WorkItem(id: ProjectFiles.newItemID(title: title, existing: Set(items.map(\.id))), kind: kind, title: title)
         item.body = body
         item.priority = priority
         item.size = size
         item.components = components
         item.parent = parent
+        item.workflow = workflow
+        if let created { item.created = created }
         try files.save(item)
         items.append(item)
         return item
@@ -252,9 +256,10 @@ final class ProjectWorkspace: ObservableObject {
         for workflow in proposal.workflows { try save(workflow) }
         let title = WorkItem.title(from: idea)
         let item = try addItem(kind: .idea, title: title.isEmpty ? merged.name : title, body: idea)
-        let backlog = try proposal.backlog.map { entry in
+        let start = Date()
+        let backlog = try proposal.backlog.enumerated().map { index, entry in
             try addItem(kind: entry.kind, title: entry.title, body: entry.body, priority: entry.priority, size: entry.size,
-                        components: entry.components, parent: item.id)
+                        components: entry.components, parent: item.id, created: start.addingTimeInterval(Double(index + 1)))
         }
         let dependencies = Backlog.dependencies(of: proposal.backlog, ids: backlog.map(\.id), existing: [])
         for (var child, needs) in zip(backlog, dependencies) where !needs.isEmpty {
@@ -262,6 +267,42 @@ final class ProjectWorkspace: ObservableObject {
             try save(child)
         }
         return item
+    }
+
+    /// A small idea, built in one go with no designer: the Quick build workflow (added when the project lacks it,
+    /// with its agents) and an idea item that runs it. The builder decides the details, and the first checks find the
+    /// components it made.
+    func startQuick(idea: String, parts: [String], stack: String) throws -> WorkItem {
+        if workflow("quick") == nil, let quick = BuiltInWorkflows.all.first(where: { $0.id == "quick" }) {
+            try save(quick)
+        }
+        for name in ["builder", "code-reviewer", "merge-resolver"] where role(name) == nil {
+            if let builtIn = BuiltInRoles.role(name) { try save(builtIn) }
+        }
+        if config.idea.isEmpty {
+            var updated = config
+            updated.idea = idea
+            try save(updated)
+        }
+        var body = idea
+        if !parts.isEmpty { body += "\n\nIt needs: " + parts.joined(separator: ", ") + "." }
+        if !stack.isEmpty { body += "\n\nStack: " + stack }
+        let title = WorkItem.title(from: idea)
+        return try addItem(kind: .idea, title: title.isEmpty ? config.name : title, body: body, size: .small, workflow: "quick")
+    }
+
+    /// What a run built, for a project that had no components (a small idea built from nothing): saved with their
+    /// checks and the knowledge packs that go with them, as a design would have set them.
+    func adoptComponents(_ found: [ProjectComponent]) throws {
+        var updated = config
+        updated.components = found
+        if let toolkit = MobileToolkit.installedFolder, found.contains(where: { MobileToolkit.isMobile($0.kind) }),
+           !updated.packs.contains(where: { $0.name == "mobile-core" }) {
+            MobileToolkit.add(MobileToolkit.packs(in: toolkit), to: &updated)
+        }
+        MobileToolkit.assignPacks(&updated)
+        OfficialPlugins.add(OfficialPlugins.frontendDesign, to: &updated)
+        try save(updated)
     }
 
     /// Replaces built-in workflows and agents that were never edited with their current versions, and adds the

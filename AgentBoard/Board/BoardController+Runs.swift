@@ -218,7 +218,7 @@ extension BoardController {
     func withWorkspace(_ body: @escaping (ProjectWorkspace) -> Void) {
         if let workspace { return body(workspace) }
         Prompts.confirm(in: window, title: "Set up workflows in \(projectName)?",
-                        message: "This adds an .agentboard folder with the built-in agents and workflows (feature, bug, idea, chore, release, hotfix and spike) and finds your project's test, lint and build commands. You can edit all of it.",
+                        message: "This adds an .agentboard folder with the built-in agents and workflows (feature, bug, idea, quick build, chore, release, hotfix and spike) and finds your project's test, lint and build commands. You can edit all of it.",
                         confirm: "Set Up") { [weak self] confirmed in
             guard confirmed, let self else { return }
             do {

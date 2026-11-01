@@ -91,7 +91,7 @@ struct SetupPrompt: View {
                 .foregroundStyle(.secondary)
             Text("Set up workflows in \(board.projectName)")
                 .font(.title2.weight(.semibold))
-            Text("AgentBoard adds an .agentboard folder with a library of agents and seven workflows (feature, bug, idea, chore, release, hotfix, spike) and finds your project's test, lint and build commands. Everything stays editable, and you can commit it with your code.")
+            Text("AgentBoard adds an .agentboard folder with a library of agents and eight workflows (feature, bug, idea, quick build, chore, release, hotfix, spike) and finds your project's test, lint and build commands. Everything stays editable, and you can commit it with your code.")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: 520)

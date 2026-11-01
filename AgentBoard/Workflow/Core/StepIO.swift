@@ -222,6 +222,13 @@ enum StepPrompt {
         lines.append("```")
         lines.append("")
         lines.append("Use exactly one verdict: \(verdicts.map { "`\($0)`" }.joined(separator: ", ")). Leave findings empty when there are none.")
+        if verdicts.contains("escalate") {
+            lines.append("Decide what you can yourself. When the item, a spec or earlier documents disagree on a detail, or leave a choice "
+                         + "open, make the sensible call, follow it, and say what you chose in your summary: that isn't a reason to "
+                         + "escalate. Escalate only when you can't go on: an earlier item this one builds on isn't there yet, an "
+                         + "account, key or access is missing, or requirements contradict each other in a way that changes what the "
+                         + "product is.")
+        }
         if asksForSize {
             lines.append("This \(context.item.kind.rawValue) has no size yet. Set `size`: `small` for a few lines in one place, `medium` for "
                          + "a normal feature or fix, `large` when it touches several parts or needs design. Later steps that aren't needed "

@@ -37,6 +37,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Log.info("Asked to quit (SIGTERM)")
             self?.quittingOnSignal = true
             NSApp.terminate(nil)
+            // An open sheet can hold up a normal quit; then the consoles are stopped and AgentBoard leaves anyway.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                Log.info("Quitting despite an open sheet or alert (SIGTERM)")
+                BoardController.shared.shutdown()
+                Log.flush()
+                exit(0)
+            }
         }
         source.resume()
         terminationSource = source

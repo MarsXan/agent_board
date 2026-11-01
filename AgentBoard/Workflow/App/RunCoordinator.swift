@@ -226,8 +226,9 @@ final class RunCoordinator: ObservableObject {
               let item = workspace.item(run.itemID) else { return nil }
         let role = workspace.role(node.role)
         let config = workspace.config
-        let model = node.settings.model ?? role?.model ?? config.defaults.model
-        // Small items don't need deep thinking: at most medium effort, unless the step itself asks for more.
+        // Small items don't need the heaviest model or deep thinking: Sonnet and medium effort at most, unless the step
+        // itself asks for more.
+        let model = AgentSettings.model(step: node.settings.model, role: role?.model, project: config.defaults.model, size: item.size)
         let effort = AgentSettings.effort(step: node.settings.effort, role: role?.effort, project: config.defaults.effort, size: item.size)
         var agentsJSON: String?
         if let role {
@@ -504,12 +505,13 @@ final class RunCoordinator: ObservableObject {
         let siblings = workspace.items.filter { $0.parent == run.itemID }
         var ids: [String] = []
         var created: [WorkItem] = []
-        for item in proposed {
+        let start = Date()
+        for (index, item) in proposed.enumerated() {
             if let existing = siblings.first(where: { $0.title == item.title }) {
                 ids.append(existing.id)
             } else if let added = Log.attempt("Couldn't add the backlog item \(item.title)", {
                 try workspace.addItem(kind: item.kind, title: item.title, body: item.body, priority: item.priority, size: item.size,
-                                      components: item.components, parent: run.itemID)
+                                      components: item.components, parent: run.itemID, created: start.addingTimeInterval(Double(index)))
             }) {
                 ids.append(added.id)
                 created.append(added)
@@ -857,6 +859,24 @@ final class RunCoordinator: ObservableObject {
 
     // MARK: Checks, git and sub-runs
 
+    /// A project that started without components, like a small idea built from nothing, gets them from what the run
+    /// built, so its checks have commands to run and later steps know the parts.
+    private func adoptBuiltComponents(_ runID: String) {
+        let project = workspace.root.resolvingSymlinksInPath().path
+        guard let run = run(runID), let repo = RunGit.repositoryRoot(of: project), let worktree = run.worktrees[repo] else { return }
+        // Where the project sits in its repository, the way workdir(for:) finds a component's folder.
+        let realRepo = URL(fileURLWithPath: repo).resolvingSymlinksInPath().path
+        let inside = project.hasPrefix(realRepo + "/") ? String(project.dropFirst(realRepo.count + 1)) : ""
+        let root = URL(fileURLWithPath: worktree)
+        let found = ComponentDetector.detect(in: inside.isEmpty ? root : root.appendingPathComponent(inside))
+        guard !found.isEmpty else { return }
+        if Log.attempt("Couldn't save the components the build made", { try workspace.adoptComponents(found) }) != nil {
+            let names = found.map { "\($0.id) (\($0.stack.isEmpty ? $0.kind : $0.stack))" }.joined(separator: ", ")
+            update(runID) { $0.log("Found what the build made: \(names)") }
+            Log.info("Run \(runID): the project's components are now \(names)")
+        }
+    }
+
     private func runCheck(_ runID: String, _ nodeID: String) {
         guard let run = run(runID), let node = workspace.workflow(run.workflowID)?.node(nodeID) else { return }
         var checks: [(directory: String, name: String, command: String)] = []
@@ -865,6 +885,7 @@ final class RunCoordinator: ObservableObject {
                 let directory = try workdir(for: node, runID: runID)
                 checks = node.run.map { (directory, "", $0) }
             } else {
+                if workspace.config.components.isEmpty { adoptBuiltComponents(runID) }
                 let components = workspace.config.component(node.component).map { [$0] } ?? workspace.config.components
                 for component in components where !component.checks.isEmpty {
                     let directory = try workdir(for: WorkflowNode(id: nodeID, kind: .check, component: component.id), runID: runID)
