@@ -61,6 +61,8 @@ final class TileView: FlippedView {
     private var terminalTitle = ""
     /// Bumped on every launch; hook events from an earlier launch are ignored.
     private(set) var generation = 0
+    /// Set when a Claude console didn't start in time, with why (a trust or login prompt), until it starts.
+    private var startWarning: String?
 
     /// Identifies this launch in hook reports: "<tile id>/<generation>".
     var consoleTag: String { "\(id.uuidString)/\(generation)" }
@@ -149,7 +151,26 @@ final class TileView: FlippedView {
                               currentDirectory: cwd)
         task = ""
         activity = ""
+        startWarning = nil
         setStatus(kind == .claude ? .starting : .running)
+        if kind == .claude { checkStarted(launch: generation) }
+    }
+
+    /// A Claude console that hasn't reported starting after a while is waiting for a person (a trust or login
+    /// prompt sends no hooks): it shows as needing you, with what its screen asks.
+    private func checkStarted(launch: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + StartupScreen.waitBeforeWarning) { [weak self] in
+            guard let self, self.generation == launch, self.status == .starting, self.isRunning else { return }
+            let screen = self.terminal.visibleRowsText(0..<300).joined(separator: "\n")
+            let reason = StartupScreen.problem(onScreen: screen)
+            let previous = self.status
+            self.startWarning = reason
+            self.activity = reason
+            self.setStatus(.needsYou)
+            self.updateHeader()
+            Log.warning("\(self.name) hasn't started: \(reason)")
+            self.delegate?.tileActivityDidChange(self, previousStatus: previous)
+        }
     }
 
     /// Hangs up the terminal's foreground job (the agent, or whatever the shell is running) and the shell
@@ -197,7 +218,11 @@ final class TileView: FlippedView {
                 delegate?.tileDidChange(self)
             }
             // Also sent after a compaction mid-task, which shouldn't reset a working agent.
-            if [.starting, .exited, .done].contains(status) { setStatus(.idle) }
+            if [.starting, .exited, .done].contains(status) || startWarning != nil {
+                if startWarning != nil { activity = "" }
+                startWarning = nil
+                setStatus(.idle)
+            }
         case "prompt":
             // "continue" after Resume All carries on the same task.
             if event.detail.lowercased() != "continue" || task.isEmpty { task = event.detail }

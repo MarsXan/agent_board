@@ -332,7 +332,9 @@ so your own board is untouched: `test-instance.sh` opens it (with its own worktr
 ## Known limits
 
 - A Claude console reads as **Starting** until Claude's first hook arrives, which happens after you trust the folder.
-  If hooks are disabled in your Claude settings, statuses won't update and the command bar won't send to those consoles.
+  If it hasn't started after 45 seconds it shows **Needs you**, with what its screen asks (trusting the folder, logging
+  in, an API key), and you get a notification; a run's step waits for it instead of timing out. If hooks are disabled
+  in your Claude settings, statuses won't update and the command bar won't send to those consoles.
 - Interrupting a console yourself (Esc or ⌃C in it) is noticed; other ways of stopping Claude mid-turn show up as
   **Done** once Claude reports it has been idle for a minute.
 - Dictation uses macOS speech recognition in your system language, on the Mac when it supports that.
