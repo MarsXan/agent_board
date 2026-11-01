@@ -103,7 +103,10 @@ final class RunCoordinator: ObservableObject {
     func cancel(_ runID: String) {
         guard let run = run(runID), !run.status.isFinished else { return }
         for state in run.nodes.values where state.status == .running {
-            if let id = state.tileID, let tile = board?.tile(id: id) { tile.pause() }
+            if let id = state.tileID {
+                pendingMessages[id] = nil
+                board?.tile(id: id)?.pause()
+            }
         }
         queue.removeAll { $0.run == runID }
         mutate(runID) { run, machine in machine.cancel(&run, reason: "Cancelled by you") }
@@ -136,7 +139,10 @@ final class RunCoordinator: ObservableObject {
         case "session_start":
             // Give the TUI a moment to take input after its startup hooks.
             if let message = pendingMessages.removeValue(forKey: tile.id) {
-                deliver(message, to: tile, after: 2)
+                // Only while the step still wants it: a run cancelled while its console started gets nothing.
+                if let run = run(runID), !run.status.isFinished, run.node(nodeID).status == .running {
+                    deliver(message, to: tile, after: 2)
+                }
             } else if run(runID)?.hold == nil, resumeAfterRelaunch.remove(tile.id) != nil, let run = run(runID),
                       run.node(nodeID).status == .running {
                 deliver(StepPrompt.resume(taskFile: taskFile(runID, nodeID, round: run.node(nodeID).round).path), to: tile, after: 2)
@@ -332,9 +338,11 @@ final class RunCoordinator: ObservableObject {
         let packs = KnowledgePacks.folders(role: workspace.role(node.role),
                                            components: KnowledgePacks.components(of: node, item: item, in: workspace.config),
                                            in: workspace.config)
+        let map = codeMap(for: workdir, runID: runID)
         let context = StepPrompt.Context(project: workspace.config, item: item, workflow: workflow, node: node,
                                          role: workspace.role(node.role), run: current, stepTitle: stepTitle,
-                                         workdir: workdir, earlier: earlier, backlog: backlog, packs: packs)
+                                         workdir: workdir, earlier: earlier, backlog: backlog, packs: packs,
+                                         codeMap: map.map { CodeMap.summary(of: $0.text) }, codeMapFile: map.flatMap { $0.file.isEmpty ? nil : $0.file })
         let file = taskFile(runID, nodeID, round: state.round)
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -432,6 +440,25 @@ final class RunCoordinator: ObservableObject {
     }
 
     /// Adds the backlog a step proposed (skipping items it already has), then records which items wait for which.
+    /// The code map of the run's worktree that holds `workdir`, written to the run's folder for the agent to read in
+    /// full. Made fresh for each step, so it matches the branch as it is.
+    private func codeMap(for workdir: String, runID: String) -> (text: String, file: String)? {
+        guard let run = run(runID),
+              let (repo, worktree) = run.worktrees.first(where: { workdir == $0.value || workdir.hasPrefix($0.value + "/") }) else { return nil }
+        let realRepo = URL(fileURLWithPath: repo).resolvingSymlinksInPath().path
+        let components = workspace.config.components.compactMap { component -> (id: String, kind: String, path: String)? in
+            let folder = workspace.root.appendingPathComponent(component.path).standardizedFileURL.resolvingSymlinksInPath().path
+            guard folder == realRepo || folder.hasPrefix(realRepo + "/") else { return nil }
+            let relative = String(folder.dropFirst(realRepo.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            return (component.id, component.kind, relative.isEmpty ? "." : relative)
+        }
+        let text = CodeMap.make(root: worktree, components: components, main: workspace.config.main)
+        let file = folder(runID).appendingPathComponent("codemap.md")
+        guard Log.attempt("Couldn't write the code map for \(runID)", { try text.write(to: file, atomically: true, encoding: .utf8) }) != nil
+        else { return (text, "") }
+        return (text, file.path)
+    }
+
     /// Saves the size a step gave the item, when it had none.
     private func setSize(_ size: ItemSize, from run: RunState, node nodeID: String) {
         guard var item = workspace.item(run.itemID), item.size == nil else { return }

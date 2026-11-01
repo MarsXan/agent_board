@@ -218,6 +218,10 @@ made) and `end`.
   the spec and the security, UX and UI reviews, and a large one adds the approver. Small items also run at medium
   effort at most, unless a step sets its own. You can pick the size for a new item; the planner and the designer size
   backlog items; an item without one gets it from its first step, and until then every step runs.
+- Every agent step's task starts with a **code map** of the branch it works on: each component's folders with how many
+  files they hold, its key files (entry points, manifests, schemas), the docs (PRD, architecture, ADRs, specs,
+  `CLAUDE.md`) and where work happened lately, with every folder and its files in `codemap.md` in the run's folder.
+  It's made from git's file list for each step, so it's free and current, and agents explore less.
 - A step that works on one component passes at once, without a console, when the item lists the components it touches
   and that one isn't among them. That keeps per-component builders and scoped reviewers fast. An item that names no
   components gets them from its first agent step, which is asked which components the change touches.

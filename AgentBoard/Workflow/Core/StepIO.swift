@@ -123,6 +123,9 @@ enum StepPrompt {
         var backlog: [String] = []
         /// Knowledge packs this step loads: name and folder.
         var packs: [NamedValue] = []
+        /// The start of the code map, and the file with all of it.
+        var codeMap: String?
+        var codeMapFile: String?
     }
 
     static func task(_ context: Context) -> String {
@@ -151,6 +154,15 @@ enum StepPrompt {
                 if !component.checks.isEmpty { text += "; checks: " + component.checks.map { "`\($0.value)`" }.joined(separator: ", ") }
                 return text + ")"
             }.joined(separator: "; "))
+        }
+        if let map = context.codeMap, !map.isEmpty {
+            lines.append("")
+            lines.append("## Code map")
+            lines.append("")
+            lines.append("How the project is laid out on this branch\(context.codeMapFile.map { " (all of it: `\($0)`)" } ?? ""). "
+                         + "Start from it rather than exploring the whole tree.")
+            lines.append("")
+            lines.append(map.replacingOccurrences(of: "# Code map\n\n", with: "").replacingOccurrences(of: "\n## ", with: "\n### "))
         }
         if !context.packs.isEmpty {
             lines.append("")
