@@ -182,33 +182,70 @@ enum RunGit {
         git(["remote", "-v"], in: repo).output.contains("github.com")
     }
 
-    /// Merges `branch` into `main` with a merge commit. Uses the repository's own checkout when it is on
-    /// `main` (and has no uncommitted changes to tracked files), and a temporary worktree otherwise.
+    /// Merges `branch` into `main` with a merge commit, without putting your work at risk. The merge is made in a
+    /// temporary worktree, so a conflict never touches your checkout, and then `main` moves to it. Where `main` is
+    /// checked out (usually your checkout) it moves as a fast-forward, which keeps uncommitted changes, AgentBoard's
+    /// own included. Git refuses only when they're in files this merge changes, and then nothing changes.
     static func merge(branch: String, into main: String, repo: String, message: String) throws {
-        let checkout: String
-        var temporary: String?
-        if currentBranch(repo) == main {
-            guard git(["status", "--porcelain", "--untracked-files=no"], in: repo).output.isEmpty else {
-                throw GitFailure("\(repo) has uncommitted changes on \(main); commit or stash them, then approve again")
-            }
-            checkout = repo
-        } else {
-            let path = NSTemporaryDirectory() + "agentboard-merge-\(UUID().uuidString.prefix(8))"
-            let added = git(["worktree", "add", path, main], in: repo)
-            guard added.succeeded else { throw GitFailure("Couldn't check out \(main) to merge: \(added.combined)") }
-            checkout = path
-            temporary = path
-        }
-        defer {
-            if let temporary {
-                _ = git(["worktree", "remove", "--force", temporary], in: repo)
-            }
-        }
-        let merged = git(["merge", "--no-ff", "--no-edit", "-m", message, branch], in: checkout)
-        guard merged.succeeded else {
-            _ = git(["merge", "--abort"], in: checkout)
+        guard let base = revision(main, in: repo) else { throw GitFailure("\(repo) has no \(main) branch to merge into") }
+        let path = NSTemporaryDirectory() + "agentboard-merge-\(UUID().uuidString.prefix(8))"
+        let added = git(["worktree", "add", "--detach", path, base], in: repo)
+        guard added.succeeded else { throw GitFailure("Couldn't check out \(main) to merge: \(added.combined)") }
+        defer { _ = git(["worktree", "remove", "--force", path], in: repo) }
+        let merged = git(["merge", "--no-ff", "--no-edit", "-m", message, branch], in: path)
+        guard merged.succeeded, let commit = head(path) else {
+            _ = git(["merge", "--abort"], in: path)
             throw GitFailure("Merging \(branch) into \(main) hit conflicts: \(merged.combined)")
         }
+        if let checkout = worktree(checkingOut: main, in: repo) {
+            let moved = git(["merge", "--ff-only", commit], in: checkout)
+            guard moved.succeeded else {
+                let files = filesInTheWay(moved.combined)
+                guard files.isEmpty else {
+                    throw GitFailure("Uncommitted work in \(checkout) is in files this merge changes (\(files.joined(separator: ", "))); commit or stash it, then approve again")
+                }
+                throw GitFailure("Couldn't move \(main) in \(checkout) to the merge: \(moved.combined)")
+            }
+        } else {
+            let moved = git(["update-ref", "refs/heads/\(main)", commit, base], in: repo)
+            guard moved.succeeded else { throw GitFailure("\(main) moved while merging; approve again: \(moved.combined)") }
+        }
+    }
+
+    /// The commit a branch or other name points to.
+    static func revision(_ name: String, in repo: String) -> String? {
+        let result = git(["rev-parse", "--verify", "--quiet", name + "^{commit}"], in: repo)
+        return result.succeeded && !result.output.isEmpty ? result.output : nil
+    }
+
+    /// The worktree that has `branch` checked out, your checkout or a linked one; nil when none has.
+    static func worktree(checkingOut branch: String, in repo: String) -> String? {
+        var path: String?
+        for line in git(["worktree", "list", "--porcelain"], in: repo).output.split(separator: "\n") {
+            if line.hasPrefix("worktree ") {
+                path = String(line.dropFirst("worktree ".count))
+            } else if line == "branch refs/heads/\(branch)" {
+                return path
+            }
+        }
+        return nil
+    }
+
+    /// The files git lists when a merge would overwrite uncommitted changes or untracked files.
+    static func filesInTheWay(_ output: String) -> [String] {
+        var files: [String] = []
+        var listing = false
+        for line in output.split(separator: "\n", omittingEmptySubsequences: false) {
+            if line.contains("would be overwritten by") {
+                listing = true
+            } else if listing, line.first == "\t" || line.first == " " {
+                let file = line.trimmingCharacters(in: .whitespaces)
+                if !file.isEmpty { files.append(file) }
+            } else {
+                listing = false
+            }
+        }
+        return files
     }
 
     /// Pushes the branch and opens a pull request with `gh`. Returns its URL.

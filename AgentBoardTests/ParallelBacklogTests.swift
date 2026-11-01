@@ -136,6 +136,53 @@ final class ParallelBacklogTests: XCTestCase {
         XCTAssertEqual(try String(contentsOfFile: repo + "/shared.txt", encoding: .utf8), "one\nTWO from main and the branch\nthree\n")
     }
 
+    func testMergingKeepsYourUncommittedWork() throws {
+        setenv("GIT_AUTHOR_NAME", "Test", 1); setenv("GIT_AUTHOR_EMAIL", "test@example.com", 1)
+        setenv("GIT_COMMITTER_NAME", "Test", 1); setenv("GIT_COMMITTER_EMAIL", "test@example.com", 1)
+        let base = realTemporaryDirectory() + "/ab-merge-\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: base) }
+        let repo = base + "/repo"
+        try FileManager.default.createDirectory(atPath: repo + "/.agentboard/agents", withIntermediateDirectories: true)
+        try write("app\n", repo + "/app.txt")
+        try write("agent\n", repo + "/.agentboard/agents/ui-reviewer.md")
+        try write("notes\n", repo + "/notes.txt")
+        try RunGit.initialize(repo, main: "main")
+        let first = try RunGit.worktree(repo: repo, branch: "ab/feature/a", base: "main", at: base + "/wt-a")
+        try write("app\nfeature a\n", first + "/app.txt")
+        try RunGit.commitAll(in: first, message: "Feature a")
+
+        // AgentBoard updated one of its own files and you staged a note: the merge lands and keeps both.
+        try write("agent, updated\n", repo + "/.agentboard/agents/ui-reviewer.md")
+        try write("notes, staged\n", repo + "/notes.txt")
+        _ = RunGit.git(["add", "notes.txt"], in: repo)
+        try RunGit.merge(branch: "ab/feature/a", into: "main", repo: repo, message: "Merge a")
+        XCTAssertEqual(try String(contentsOfFile: repo + "/app.txt", encoding: .utf8), "app\nfeature a\n", "your checkout has the merge")
+        XCTAssertEqual(RunGit.git(["log", "-1", "--format=%s"], in: repo).output, "Merge a")
+        XCTAssertEqual(RunGit.git(["diff", "--name-only"], in: repo).output, ".agentboard/agents/ui-reviewer.md", "still changed")
+        XCTAssertEqual(RunGit.git(["diff", "--cached", "--name-only"], in: repo).output, "notes.txt", "still staged")
+
+        // Your uncommitted edit is in a file the merge changes: nothing moves, and you're told which file.
+        let second = try RunGit.worktree(repo: repo, branch: "ab/feature/b", base: "main", at: base + "/wt-b")
+        try write("app\nfeature a\nfeature b\n", second + "/app.txt")
+        try RunGit.commitAll(in: second, message: "Feature b")
+        try write("app\nfeature a\nmy edit\n", repo + "/app.txt")
+        let before = RunGit.head(repo)
+        XCTAssertThrowsError(try RunGit.merge(branch: "ab/feature/b", into: "main", repo: repo, message: "Merge b")) { error in
+            XCTAssertTrue(error.localizedDescription.contains("(app.txt)"), error.localizedDescription)
+        }
+        XCTAssertEqual(RunGit.head(repo), before, "main didn't move")
+        XCTAssertEqual(try String(contentsOfFile: repo + "/app.txt", encoding: .utf8), "app\nfeature a\nmy edit\n", "your edit is intact")
+        XCTAssertFalse(RunGit.mergeInProgress(repo))
+        XCTAssertEqual(RunGit.git(["worktree", "list"], in: repo).output.split(separator: "\n").count, 3, "the temporary worktree is gone")
+
+        XCTAssertEqual(RunGit.filesInTheWay("""
+            error: The following untracked working tree files would be overwritten by merge:
+            \tdocs/new.md
+            Please move or remove them before you merge.
+            Aborting
+            """), ["docs/new.md"])
+    }
+
     // MARK: Upgrading projects
 
     func testOnlyUneditedBuiltInsAreUpgraded() throws {

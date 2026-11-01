@@ -365,14 +365,9 @@ final class WorkflowEngineTests: XCTestCase {
         XCTAssertFalse(try RunGit.commitAll(in: worktree, message: "Nothing"), "nothing left to commit")
         XCTAssertEqual(RunGit.changedFiles(repo: repo, base: "main", branch: "ab/feature/x"), ["feature.txt"])
 
-        // A dirty checkout on main refuses.
+        // On another branch, main moves without touching your checkout.
         try "x".write(toFile: repo + "/tracked.txt", atomically: true, encoding: .utf8)
         try RunGit.commitAll(in: repo, message: "Tracked file")
-        try "changed".write(toFile: repo + "/tracked.txt", atomically: true, encoding: .utf8)
-        XCTAssertThrowsError(try RunGit.merge(branch: "ab/feature/x", into: "main", repo: repo, message: "Merge x"))
-        _ = RunGit.git(["checkout", "tracked.txt"], in: repo)
-
-        // On another branch, the merge happens in a temporary worktree.
         _ = RunGit.git(["checkout", "-b", "my-work"], in: repo)
         try RunGit.merge(branch: "ab/feature/x", into: "main", repo: repo, message: "Merge x")
         XCTAssertEqual(RunGit.git(["show", "main:feature.txt"], in: repo).output, "hello")
