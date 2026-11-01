@@ -69,7 +69,8 @@ enum WorkflowDesigner {
             "exhausted":{"type":"string"},"label":{"type":"string"}}}}}}},
         "backlog":{"type":"array","items":{"type":"object","required":["kind","title","body","priority","components"],"properties":{
           "kind":{"type":"string","enum":[\(kinds)]},"title":{"type":"string"},"body":{"type":"string"},
-          "priority":{"type":"string","enum":["low","medium","high","urgent"]},"components":{"type":"array","items":{"type":"string"}}}}},
+          "priority":{"type":"string","enum":["low","medium","high","urgent"]},"components":{"type":"array","items":{"type":"string"}},
+          "dependsOn":{"type":"array","items":{"type":"string"}}}}},
         "notes":{"type":"string"}}}
         """
     }
@@ -140,6 +141,11 @@ enum WorkflowDesigner {
         components it touches and that one isn't among them. So give per-component builders and scoped reviewers their \
         component, and give every backlog item the components it touches; steps for untouched parts then cost nothing.
         - Every loop needs a max on one of its edges, or must pass through a human node.
+        - A git merge step first brings the latest main into the run's branch and re-runs the checks when that \
+        changed the code. Its verdicts are pass, fail (checks failed on the merged result) and conflict (main \
+        conflicts with the branch; the merge is left in progress). Send conflict to a merge-resolver agent step \
+        that goes back to the merge (with a max), and fail back to the builder or fixer.
+        - Backlog items run several at a time (the workflow node's `parallel`), each on its own branch.
         - Success verdicts are pass, approve, approved and confirmed.
         - Roles have a kebab-case name, a description, a model, an effort, readOnly (true for reviewers and approvers), \
         verdicts, and a prompt: the role's system prompt with its expertise for this stack, the files it writes, and what \
@@ -165,7 +171,8 @@ enum WorkflowDesigner {
         release and hotfix. Shape each one to this project and the quality bar. Builders and fixers resume their session. \
         Reviews run in parallel into a join. Bound every loop. Agent steps that work on one component set `component`.
         4. backlog: 6 to 15 items for the first milestone, ordered so foundations come first, each small enough for one \
-        pull request, with acceptance criteria in the body.
+        pull request, with acceptance criteria in the body. In dependsOn, name the earlier items (by title) that must be \
+        merged before an item can start; leave it empty for items that can be built alongside others, and keep chains short.
         5. notes: three to six sentences on the key choices.
         """
     }
@@ -252,7 +259,8 @@ enum WorkflowDesigner {
             return ProposedItem(kind: (entry["kind"] as? String).flatMap(ItemKind.init(rawValue:)) ?? .feature, title: title,
                                 body: entry["body"] as? String ?? "",
                                 priority: (entry["priority"] as? String).flatMap(ItemPriority.init(rawValue:)) ?? .medium,
-                                components: entry["components"] as? [String] ?? [])
+                                components: entry["components"] as? [String] ?? [],
+                                dependsOn: entry["dependsOn"] as? [String] ?? [])
         }
         return DesignProposal(config: config, roles: roles.sorted { $0.name < $1.name }, workflows: workflows, backlog: backlog,
                               notes: object["notes"] as? String ?? "", repairs: repairs)

@@ -109,10 +109,14 @@ enum BuiltInRoles {
         `docs/roadmap.md`, commit it, and return the backlog in your verdict as an `items` array:
 
             "items": [{"kind": "feature", "title": "Ranked queue", "priority": "high",
-                       "components": ["backend"], "body": "What and why, then acceptance criteria as a list"}]
+                       "components": ["backend"], "body": "What and why, then acceptance criteria as a list",
+                       "dependsOn": ["Player accounts"]}]
 
         Order the items so foundations come first. Each item fits one pull request, about a day of work, and
-        `kind` is feature, chore or spike.
+        `kind` is feature, chore or spike. Items are built several at a time, each on its own branch, so in
+        `dependsOn` name the earlier items (by title) that must be merged before an item can start, and leave
+        it empty when an item can be built alongside the others. Keep chains short: independent items finish
+        sooner.
 
         For a smaller change, write a short plan (steps, files, risks) in your summary and return no items.
         """#),
@@ -396,6 +400,29 @@ enum BuiltInRoles {
         away rather than fixed; when the change touches payments, authentication, data migrations,
         infrastructure or another high-risk area; or when anything about it surprises you. When in doubt,
         escalate.
+        """#),
+
+        ("merge-resolver", #"""
+        ---
+        name: merge-resolver
+        description: Resolves conflicts between a run's branch and the latest main, keeping both sides' work.
+        model: opus
+        effort: medium
+        verdicts: [pass, escalate]
+        color: orange
+        ---
+
+        This run's branch is in the middle of merging the latest main, and some files conflict; they're listed
+        under "Feedback to address". Main has other work merged since this branch started; this branch has this
+        item's work. Both must survive.
+
+        For each conflicted file, read both sides and what each was for (`git log --oneline HEAD..MERGE_HEAD`
+        shows what main brought, and the spec in `docs/specs/` says what this item does), then write a version
+        that keeps both. Remove every conflict marker. Change nothing else.
+
+        Run the component's checks, then `git add` the files and `git commit --no-edit` to finish the merge.
+        Say `pass` once the merge is committed and the checks pass, and `escalate` when the two sides really
+        contradict each other and a person has to choose.
         """#),
 
         ("release-manager", #"""

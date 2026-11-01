@@ -242,7 +242,12 @@ struct ItemCard: View {
     }
 
     private var status: String {
-        guard let run else { return "Not started · \(workspace.workflow(for: item)?.name ?? "no workflow")" }
+        guard let run else {
+            let waits = item.dependsOn.filter { workspace.item($0) != nil && runs.latestRun(for: $0)?.status != .done }
+                .compactMap { workspace.item($0)?.title }
+            if !waits.isEmpty { return "Waits for " + waits.joined(separator: ", ") }
+            return "Not started · \(workspace.workflow(for: item)?.name ?? "no workflow")"
+        }
         if let hold = run.hold, !run.status.isFinished { return "Paused: \(hold.message)" }
         switch run.status {
         case .waiting: return run.waiting?.message ?? "Waiting for you"
@@ -318,6 +323,20 @@ struct ItemDetailView: View {
                 if let workflow { Badge(text: workflow.name, color: Color(nsColor: Theme.accent)) }
                 ForEach(item.components, id: \.self) { Badge(text: $0) }
                 if let run { Text(run.branch).font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary).lineLimit(1) }
+            }
+            let needs = item.dependsOn.compactMap { workspace.item($0) }
+            if !needs.isEmpty {
+                HStack(alignment: .top, spacing: 6) {
+                    Text("Waits for").font(.system(size: 11)).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(needs) { need in
+                            let done = runs.latestRun(for: need.id)?.status == .done
+                            Label(need.title, systemImage: done ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 11))
+                                .foregroundStyle(done ? Color(nsColor: Theme.done) : .secondary)
+                        }
+                    }
+                }
             }
         }
     }

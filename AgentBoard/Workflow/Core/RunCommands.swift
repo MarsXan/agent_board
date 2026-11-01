@@ -219,6 +219,80 @@ enum RunGit {
         guard result.succeeded else { throw GitFailure("git tag failed: \(result.combined)") }
     }
 
+    // MARK: Bringing main in
+
+    enum UpdateResult: Equatable {
+        /// The branch already has everything in the base.
+        case upToDate
+        /// The base had new commits, now merged into the branch.
+        case merged
+        /// The merge stopped on conflicts in these files. It stays in progress in the worktree, for an agent or a
+        /// person to resolve and commit.
+        case conflicts([String])
+    }
+
+    /// Brings `base` (main, or origin/main) into the run's branch in its worktree, so what gets checked and merged
+    /// is what main will look like. Commits what's in the worktree first. A merge left from an earlier conflict is
+    /// finished first if its conflicts were resolved, and reported again if they weren't.
+    static func update(worktree: String, base: String, message: String) throws -> UpdateResult {
+        if mergeInProgress(worktree) {
+            let unmerged = unmergedFiles(worktree)
+            guard unmerged.isEmpty else { return .conflicts(unmerged) }
+            let marked = conflictMarkers(in: worktree, files: changedFiles(in: worktree, since: "HEAD"))
+            guard marked.isEmpty else { return .conflicts(marked) }
+            _ = git(["add", "-A"], in: worktree)
+            let concluded = git(["commit", "--no-edit"], in: worktree)
+            guard concluded.succeeded else { throw GitFailure("Couldn't finish the merge with \(base): \(concluded.combined)") }
+        }
+        try commitAll(in: worktree, message: message)
+        if git(["merge-base", "--is-ancestor", base, "HEAD"], in: worktree).succeeded { return .upToDate }
+        let merged = git(["merge", "--no-edit", "-m", "Merge \(base) into this branch", base], in: worktree)
+        if merged.succeeded { return .merged }
+        let unmerged = unmergedFiles(worktree)
+        if !unmerged.isEmpty { return .conflicts(unmerged) }
+        _ = git(["merge", "--abort"], in: worktree)
+        throw GitFailure("Merging \(base) into the run's branch failed: \(merged.combined)")
+    }
+
+    static func mergeInProgress(_ worktree: String) -> Bool {
+        git(["rev-parse", "-q", "--verify", "MERGE_HEAD"], in: worktree).succeeded
+    }
+
+    /// Files git still marks as conflicted.
+    static func unmergedFiles(_ worktree: String) -> [String] {
+        git(["diff", "--name-only", "--diff-filter=U"], in: worktree).output
+            .split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+    }
+
+    /// Files changed since `ref` (committed or not).
+    static func changedFiles(in worktree: String, since ref: String) -> [String] {
+        let tracked = git(["diff", "--name-only", ref], in: worktree).output
+        let untracked = git(["ls-files", "--others", "--exclude-standard"], in: worktree).output
+        return Set((tracked + "\n" + untracked).split(separator: "\n").map(String.init).filter { !$0.isEmpty }).sorted()
+    }
+
+    /// Of `files`, those that still hold a conflict marker (`<<<<<<< ` or `>>>>>>> ` at a line's start), as when
+    /// someone marked a conflict resolved without resolving it.
+    static func conflictMarkers(in worktree: String, files: [String]) -> [String] {
+        files.filter { file in
+            guard let text = try? String(contentsOfFile: worktree + "/" + file, encoding: .utf8) else { return false }
+            return text.split(separator: "\n", omittingEmptySubsequences: false)
+                .contains { $0.hasPrefix("<<<<<<< ") || $0.hasPrefix(">>>>>>> ") }
+        }
+    }
+
+    static func head(_ directory: String) -> String? {
+        let result = git(["rev-parse", "HEAD"], in: directory)
+        return result.succeeded ? result.output : nil
+    }
+
+    /// The base a run's branch is brought up to date with: origin's main when the run opens pull requests (fetched
+    /// first), else the local main that runs merge into.
+    static func updateBase(main: String, repo: String, pullRequest: Bool, environment: [String: String]? = nil) -> String {
+        guard pullRequest, git(["fetch", "origin", main], in: repo, environment: environment).succeeded else { return main }
+        return "origin/\(main)"
+    }
+
     static func removeWorktree(_ path: String, repo: String) {
         _ = git(["worktree", "remove", path], in: repo)
     }

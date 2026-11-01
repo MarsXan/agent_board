@@ -46,6 +46,8 @@ struct ProposedItem: Codable, Equatable {
     var body: String
     var priority: ItemPriority
     var components: [String]
+    /// Earlier items this one needs merged first: their titles, or their 1-based numbers in the list.
+    var dependsOn: [String] = []
 }
 
 /// What one step produced.
@@ -126,6 +128,9 @@ struct RunState: Codable, Equatable, Identifiable {
     var allowance: Double?
     /// Set while the run waits for a person to allow more spending; no agent step starts meanwhile.
     var hold: SpendingHold?
+    /// Repository → the commit at which every check this run needs last passed, so a merge re-runs them only when
+    /// the code has changed since (main was merged in, or someone committed after the checks).
+    var checkedCommits: [String: String]?
 
     /// Waiting at a step, or held for spending: either way it needs a person.
     var needsPerson: Bool { status == .waiting || (hold != nil && !status.isFinished) }

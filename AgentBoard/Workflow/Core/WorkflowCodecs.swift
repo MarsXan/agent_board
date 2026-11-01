@@ -274,6 +274,7 @@ enum ItemCodec {
         item.components = node.list("components") ?? []
         item.workflow = node.text("workflow")
         item.parent = node.text("parent")
+        item.dependsOn = node.list("depends-on") ?? []
         item.created = node.text("created").flatMap { dates.date(from: $0) } ?? Date()
         item.body = body.trimmingCharacters(in: .whitespacesAndNewlines)
         return item
@@ -287,6 +288,7 @@ enum ItemCodec {
         out.list("components", item.components)
         out.field("workflow", item.workflow)
         out.field("parent", item.parent)
+        out.list("depends-on", item.dependsOn)
         out.field("created", dates.string(from: item.created))
         return Frontmatter.join(header: out.text, body: item.body)
     }

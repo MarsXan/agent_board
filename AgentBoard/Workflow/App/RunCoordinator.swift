@@ -23,6 +23,11 @@ final class RunCoordinator: ObservableObject {
     private var restartAfterRelaunch: [(run: String, node: String)] = []
     /// Messages typed into a console that Claude hasn't taken yet (no prompt event), with the attempt count.
     private var unconfirmed: [UUID: (message: String, attempt: Int)] = [:]
+    /// Repositories a merge step is landing in right now; merges into the same repository go one at a time, so
+    /// each one is checked against exactly what it lands on.
+    private var mergingRepositories: Set<String> = []
+    /// Merge steps waiting for those repositories.
+    private var waitingMerges: [(run: String, node: String)] = []
 
     init(workspace: ProjectWorkspace) {
         self.workspace = workspace
@@ -421,15 +426,34 @@ final class RunCoordinator: ObservableObject {
         update(run.id) { $0.log("This \(item.kind.rawValue) changes \(known.joined(separator: ", "))", node: nodeID) }
     }
 
+    /// Adds the backlog a step proposed (skipping items it already has), then records which items wait for which.
     private func addProposedItems(_ proposed: [ProposedItem], from run: RunState) {
-        var added = 0
-        for item in proposed where !workspace.items.contains(where: { $0.parent == run.itemID && $0.title == item.title }) {
-            if Log.attempt("Couldn't add the backlog item \(item.title)", {
+        let siblings = workspace.items.filter { $0.parent == run.itemID }
+        var ids: [String] = []
+        var created: [WorkItem] = []
+        for item in proposed {
+            if let existing = siblings.first(where: { $0.title == item.title }) {
+                ids.append(existing.id)
+            } else if let added = Log.attempt("Couldn't add the backlog item \(item.title)", {
                 try workspace.addItem(kind: item.kind, title: item.title, body: item.body, priority: item.priority,
                                       components: item.components, parent: run.itemID)
-            }) != nil { added += 1 }
+            }) {
+                ids.append(added.id)
+                created.append(added)
+            } else {
+                ids.append("")
+            }
         }
-        update(run.id) { $0.log("Added \(added) backlog item\(added == 1 ? "" : "s")") }
+        let dependencies = Backlog.dependencies(of: proposed, ids: ids, existing: siblings)
+        for (id, needs) in zip(ids, dependencies) where !needs.isEmpty {
+            guard var item = created.first(where: { $0.id == id }) else { continue }
+            item.dependsOn = needs.filter { !$0.isEmpty }
+            Log.attempt("Couldn't save what \(item.title) depends on") { try workspace.save(item) }
+        }
+        let waiting = dependencies.filter { !$0.isEmpty }.count
+        update(run.id) {
+            $0.log("Added \(created.count) backlog item\(created.count == 1 ? "" : "s")\(waiting > 0 ? "; \(waiting) wait for others" : "")")
+        }
     }
 
     private func dequeue() {
@@ -474,6 +498,8 @@ final class RunCoordinator: ObservableObject {
         queue = []
         pendingMessages = [:]
         unconfirmed = [:]
+        mergingRepositories = []
+        waitingMerges = []
         Log.info("Closed the runs of \(workspace.root.path) (\(activeRuns.count) in progress)")
     }
 
@@ -675,10 +701,16 @@ final class RunCoordinator: ObservableObject {
             Log.warning("Run \(runID): \(nodeID) has no check commands, so nothing ran")
         }
         let summary = commands.isEmpty ? "Nothing ran: no check commands are set for this step or its components (Project settings)" : nil
+        // A step that ran every component's checks vouches for the commits it ran on, so the merge needn't run them
+        // again unless the code changes.
+        let coversAll = node.run.isEmpty && node.component == nil && !commands.isEmpty
+        let worktrees = self.run(runID)?.worktrees ?? [:]
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = CheckRunner.run(commands, shell: shell, environment: environment)
+            let heads = coversAll && result.passed ? worktrees.compactMapValues { RunGit.head($0) } : [:]
             DispatchQueue.main.async {
                 guard let self, !self.isClosed else { return }
+                if !heads.isEmpty { self.update(runID) { $0.checkedCommits = ($0.checkedCommits ?? [:]).merging(heads) { $1 } } }
                 let record = StepRecord(node: nodeID, round: round, verdict: result.passed ? "pass" : "fail",
                                         summary: summary ?? (result.passed ? "Checks passed" : "Checks failed"), output: result.output)
                 self.mutate(runID) { run, machine in machine.finish(record, in: &run) }
@@ -689,31 +721,69 @@ final class RunCoordinator: ObservableObject {
     private func runGit(_ runID: String, _ nodeID: String, _ action: GitAction) {
         guard let run = run(runID), let item = workspace.item(run.itemID) else { return }
         let config = workspace.config
+        let merging = [.merge, .localMerge, .pullRequest].contains(action)
+        let repositories = Set(run.worktrees.keys)
+        if merging {
+            guard repositories.isDisjoint(with: mergingRepositories) else {
+                if !waitingMerges.contains(where: { $0.run == runID && $0.node == nodeID }) {
+                    waitingMerges.append((runID, nodeID))
+                    update(runID) { $0.log("Waiting for another run to finish merging into \(config.main)", node: nodeID) }
+                    board?.runsChanged()
+                }
+                return
+            }
+            mergingRepositories.formUnion(repositories)
+        }
         let title = "\(item.kind.title): \(item.title)"
         let personApproved = run.mergeApproved || run.records.contains { $0.verdict == HumanAnswer.approved.rawValue }
         let tagName = Self.tagName(from: run)
         let round = run.node(nodeID).round
-        let environment = AgentLauncher.baseEnvironment()
+        var environment = AgentLauncher.baseEnvironment()
+        environment["PATH"] = KnowledgePacks.path(environment["PATH"], adding: KnowledgePacks.binFolders(config.packs.map(\.value)))
+        let shell = AgentLauncher.shell
         let worktrees = run.worktrees.sorted { $0.key < $1.key }
+        // Checks run again before landing when the code changed since they last passed. A person who approved this
+        // merge after it stopped takes that on.
+        let checks = merging && !run.mergeApproved ? mergeChecks(for: run, item: item) : []
+        let checked = run.checkedCommits ?? [:]
+        let message = "\(title)\n\nAgentBoard run \(runID)"
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var notes: [String] = []
             var needsApproval: [String] = []
+            var conflicts: [String] = []
             var pullRequest: String?
             var failure: String?
+            var checkFailure: String?
+            var passedAt: [String: String] = [:]
             let ghAvailable = ProcessRunner.run("/usr/bin/env", ["gh", "--version"], environment: environment).succeeded
+            var toLand: [(repo: String, worktree: String, name: String, pullRequest: Bool)] = []
             for (repo, worktree) in worktrees {
                 let name = (repo as NSString).lastPathComponent
                 do {
-                    try RunGit.commitAll(in: worktree, message: "\(title)\n\nAgentBoard run \(runID)")
                     switch action {
                     case .commit:
+                        try RunGit.commitAll(in: worktree, message: message)
                         notes.append("Committed in \(name)")
                     case .tag:
+                        try RunGit.commitAll(in: worktree, message: message)
                         try RunGit.tag(tagName, at: config.main, repo: repo, message: title)
                         notes.append("Tagged \(tagName) in \(name)")
                     case .merge, .localMerge, .pullRequest:
-                        let changed = RunGit.changedFiles(repo: repo, base: config.main, branch: run.branch)
+                        let usePullRequest = action == .pullRequest || (action == .merge && (config.merge == .pullRequest
+                            || (config.merge == .auto && ghAvailable && RunGit.hasGitHubRemote(repo))))
+                        // Bring main in first, so what's checked and merged is what main will hold.
+                        let base = RunGit.updateBase(main: config.main, repo: repo, pullRequest: usePullRequest, environment: environment)
+                        switch try RunGit.update(worktree: worktree, base: base, message: message) {
+                        case .conflicts(let files):
+                            conflicts += files.map { "\(name)/\($0)" }
+                            continue
+                        case .merged:
+                            notes.append("Brought in the latest \(base) in \(name)")
+                        case .upToDate:
+                            break
+                        }
+                        let changed = RunGit.changedFiles(repo: repo, base: base, branch: run.branch)
                         guard !changed.isEmpty else {
                             notes.append("\(name): nothing to merge")
                             continue
@@ -723,38 +793,117 @@ final class RunCoordinator: ObservableObject {
                             needsApproval += sensitive.map { "\(name)/\($0)" }
                             continue
                         }
-                        let usePullRequest = action == .pullRequest || (action == .merge && (config.merge == .pullRequest
-                            || (config.merge == .auto && ghAvailable && RunGit.hasGitHubRemote(repo))))
-                        if usePullRequest {
-                            let body = "Opened by AgentBoard run \(runID).\n\n" + item.body
-                            pullRequest = try RunGit.openPullRequest(branch: run.branch, base: config.main, title: title, body: body,
-                                                                     worktree: worktree, environment: environment)
-                            notes.append("Opened \(pullRequest ?? "a pull request") for \(name)")
-                        } else {
-                            try RunGit.merge(branch: run.branch, into: config.main, repo: repo, message: "Merge \(title)")
-                            notes.append("Merged into \(config.main) in \(name)")
-                        }
+                        toLand.append((repo, worktree, name, usePullRequest))
                     }
                 } catch {
                     failure = "\(name): \(error.localizedDescription)"
                     break
                 }
             }
+            // The checks, on exactly what would land, unless they already passed on these commits.
+            if failure == nil, conflicts.isEmpty, needsApproval.isEmpty, !toLand.isEmpty {
+                let heads = Dictionary(uniqueKeysWithValues: toLand.map { ($0.repo, RunGit.head($0.worktree) ?? "") })
+                let stale = Set(heads.filter { checked[$0.key] != $0.value }.keys)
+                let commands = checks.filter { stale.contains($0.repo) }.map { (directory: $0.directory, command: $0.command) }
+                if !commands.isEmpty {
+                    let result = CheckRunner.run(commands, shell: shell, environment: environment)
+                    if result.passed {
+                        passedAt = heads
+                        notes.append("Checks passed on what lands")
+                    } else {
+                        checkFailure = result.output
+                    }
+                }
+            }
+            if failure == nil, conflicts.isEmpty, needsApproval.isEmpty, checkFailure == nil {
+                for entry in toLand {
+                    do {
+                        if entry.pullRequest {
+                            let body = "Opened by AgentBoard run \(runID).\n\n" + item.body
+                            pullRequest = try RunGit.openPullRequest(branch: run.branch, base: config.main, title: title, body: body,
+                                                                     worktree: entry.worktree, environment: environment)
+                            notes.append("Opened \(pullRequest ?? "a pull request") for \(entry.name)")
+                        } else {
+                            try RunGit.merge(branch: run.branch, into: config.main, repo: entry.repo, message: "Merge \(title)")
+                            notes.append("Merged into \(config.main) in \(entry.name)")
+                        }
+                    } catch {
+                        failure = "\(entry.name): \(error.localizedDescription)"
+                        break
+                    }
+                }
+            }
             DispatchQueue.main.async {
                 guard let self, !self.isClosed else { return }
+                if merging { self.mergeFinished(repositories) }
                 if let failure {
                     self.stop(runID, nodeID, failure)
                 } else if !needsApproval.isEmpty {
                     self.stop(runID, nodeID, "This change touches files that need your approval before it merges",
                               detail: needsApproval.joined(separator: "\n"))
+                } else if !conflicts.isEmpty {
+                    let record = StepRecord(node: nodeID, round: round, verdict: "conflict",
+                                            summary: "The latest \(config.main) conflicts with this branch in \(conflicts.joined(separator: ", "))",
+                                            output: "The merge is in progress in the run's worktree. Resolve every conflict, `git add` the files and "
+                                                + "`git commit --no-edit` to finish it; then this step runs again.\n\nConflicted files:\n"
+                                                + conflicts.joined(separator: "\n"))
+                    self.finishGit(runID, nodeID, record)
+                } else if let checkFailure {
+                    let record = StepRecord(node: nodeID, round: round, verdict: "fail",
+                                            summary: "Checks failed on the merged result, before landing in \(config.main)",
+                                            output: String(checkFailure.suffix(4_000)))
+                    self.finishGit(runID, nodeID, record)
                 } else {
-                    if let pullRequest { self.update(runID) { $0.pullRequestURL = pullRequest } }
+                    self.update(runID) { state in
+                        if let pullRequest { state.pullRequestURL = pullRequest }
+                        if !passedAt.isEmpty { state.checkedCommits = (state.checkedCommits ?? [:]).merging(passedAt) { $1 } }
+                    }
                     let summary = notes.isEmpty ? "Nothing to do: no step changed any files" : notes.joined(separator: "; ")
-                    let record = StepRecord(node: nodeID, round: round, verdict: "pass", summary: summary)
-                    self.mutate(runID) { run, machine in machine.finish(record, in: &run) }
+                    self.mutate(runID) { run, machine in machine.finish(StepRecord(node: nodeID, round: round, verdict: "pass", summary: summary), in: &run) }
                 }
             }
         }
+    }
+
+    /// A git step's conflict or failure goes where the workflow sends it (a resolver, the builder); a workflow
+    /// with no step for it stops and asks you, with the details.
+    private func finishGit(_ runID: String, _ nodeID: String, _ record: StepRecord) {
+        guard let run = run(runID), let workflow = workspace.workflow(run.workflowID) else { return }
+        if EdgeCondition.firing(from: nodeID, arrivals: [record.verdict], in: workflow).isEmpty {
+            stop(runID, nodeID, record.summary, detail: record.output)
+        } else {
+            mutate(runID) { run, machine in machine.finish(record, in: &run) }
+        }
+    }
+
+    /// A merge step finished with these repositories: the next merge waiting for them starts.
+    private func mergeFinished(_ repositories: Set<String>) {
+        mergingRepositories.subtract(repositories)
+        var waiting = waitingMerges
+        waitingMerges = []
+        while !waiting.isEmpty {
+            let next = waiting.removeFirst()
+            guard let run = run(next.run), run.node(next.node).status == .running,
+                  let node = workspace.workflow(run.workflowID)?.node(next.node) else { continue }
+            runGit(next.run, next.node, node.action ?? .merge)
+        }
+    }
+
+    /// The commands a merge runs to check what lands: the checks of the components the item touches (every
+    /// component when it names none), in the run's worktree of each one's repository. Repositories the run didn't
+    /// change aren't checked.
+    private func mergeChecks(for run: RunState, item: WorkItem) -> [(repo: String, directory: String, command: String)] {
+        let config = workspace.config
+        let touched = item.components.compactMap(config.component)
+        var list: [(repo: String, directory: String, command: String)] = []
+        for component in (touched.isEmpty ? config.components : touched) where !component.checks.isEmpty {
+            let folder = workspace.root.appendingPathComponent(component.path).standardizedFileURL.resolvingSymlinksInPath().path
+            guard let repo = RunGit.repositoryRoot(of: folder), let worktree = run.worktrees[repo] else { continue }
+            let realRepo = URL(fileURLWithPath: repo).resolvingSymlinksInPath().path
+            let relative = folder.hasPrefix(realRepo) ? String(folder.dropFirst(realRepo.count)) : ""
+            list += component.checks.map { (repo, worktree + relative, $0.value) }
+        }
+        return list
     }
 
     /// A semantic version mentioned by the release manager, or a dated tag.
@@ -774,37 +923,46 @@ final class RunCoordinator: ObservableObject {
         advanceChildren(runID, nodeID)
     }
 
-    /// Starts the next backlog items, up to the node's `parallel`, and finishes the node when all are done.
+    /// Starts the backlog items that are ready (every item they depend on is done), up to the node's `parallel`,
+    /// and finishes the node once nothing more can start.
     private func advanceChildren(_ runID: String, _ nodeID: String) {
-        guard let run = run(runID), run.node(nodeID).status == .running,
-              let node = workspace.workflow(run.workflowID)?.node(nodeID) else { return }
         let order: [ItemPriority] = [.urgent, .high, .medium, .low]
-        let children = workspace.items.filter { $0.parent == run.itemID }
-            .sorted { (order.firstIndex(of: $0.priority) ?? 9, $0.created) < (order.firstIndex(of: $1.priority) ?? 9, $1.created) }
-        let childRuns = run.node(nodeID).childRuns.compactMap(self.run)
-        let started = Set(childRuns.map(\.itemID))
-        // Items an earlier attempt already built count as done, so a retry builds only the rest.
-        let built = Set(children.filter { !started.contains($0.id) && latestRun(for: $0.id)?.status == .done }.map(\.id))
-        let active = childRuns.filter { !$0.status.isFinished }
-        if active.count < max(1, node.parallel ?? 1),
-           let next = children.first(where: { !started.contains($0.id) && !built.contains($0.id) }) {
-            do {
-                let child = try start(next, parentRun: runID)
-                update(runID) {
-                    $0.nodes[nodeID]?.childRuns.append(child.id)
-                    $0.log("Started \(next.title)", node: nodeID)
+        while true {
+            guard let run = run(runID), run.node(nodeID).status == .running,
+                  let node = workspace.workflow(run.workflowID)?.node(nodeID) else { return }
+            let children = workspace.items.filter { $0.parent == run.itemID }
+                .sorted { (order.firstIndex(of: $0.priority) ?? 9, $0.created) < (order.firstIndex(of: $1.priority) ?? 9, $1.created) }
+            let childRuns = run.node(nodeID).childRuns.compactMap(self.run)
+            let active = childRuns.filter { !$0.status.isFinished }.count
+            // Items an earlier attempt already built count as done, so a retry builds only the rest.
+            let plan = Backlog.plan(children: children, started: Set(childRuns.map(\.itemID)), active: active,
+                                    parallel: node.parallel ?? 1, status: { self.latestRun(for: $0)?.status },
+                                    exists: { self.workspace.item($0) != nil })
+            if let next = plan.start.first, let item = workspace.item(next) {
+                do {
+                    let child = try start(item, parentRun: runID)
+                    update(runID) {
+                        $0.nodes[nodeID]?.childRuns.append(child.id)
+                        $0.log("Started \(item.title)", node: nodeID)
+                    }
+                } catch {
+                    stop(runID, nodeID, "Couldn't start \(item.title): \(error.localizedDescription)")
+                    return
                 }
-                advanceChildren(runID, nodeID)
-            } catch {
-                stop(runID, nodeID, "Couldn't start \(next.title): \(error.localizedDescription)")
+                continue
             }
+            guard plan.finished else { return }
+            let done = children.filter { latestRun(for: $0.id)?.status == .done }.count
+            var summary = children.isEmpty ? "No backlog items" : "\(done) of \(children.count) items done"
+            let blocked = plan.waiting.keys.compactMap { workspace.item($0)?.title }.sorted()
+            if !blocked.isEmpty {
+                summary += "; \(blocked.count) couldn't start because an item they depend on isn't done: " + blocked.joined(separator: ", ")
+            }
+            let record = StepRecord(node: nodeID, round: run.node(nodeID).round, verdict: done == children.count ? "pass" : "fail",
+                                    summary: summary)
+            mutate(runID) { run, machine in machine.finish(record, in: &run) }
             return
         }
-        guard active.isEmpty, children.allSatisfy({ started.contains($0.id) || built.contains($0.id) }) else { return }
-        let done = childRuns.filter { $0.status == .done }.count + built.count
-        let record = StepRecord(node: nodeID, round: run.node(nodeID).round, verdict: done == children.count ? "pass" : "fail",
-                                summary: children.isEmpty ? "No backlog items" : "\(done) of \(children.count) items done")
-        mutate(runID) { run, machine in machine.finish(record, in: &run) }
     }
 
     private func waiting(_ runID: String, _ nodeID: String) {

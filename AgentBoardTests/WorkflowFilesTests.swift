@@ -28,11 +28,12 @@ final class WorkflowFilesTests: XCTestCase {
         }
         XCTAssertEqual(BuiltInRoles.role("approver")?.model, "opus")
 
-        let reviewers = ["security", "ux", "ui", "code"]
-        XCTAssertEqual(Set(feature.outgoing("build").map(\.to)), Set(reviewers))
-        XCTAssertEqual(Set(feature.incoming("reviews").map(\.from)), Set(reviewers))
+        // The four reviewers of the drawing, with the checks running alongside them.
+        let parallel = ["checks", "security", "ux", "ui", "code"]
+        XCTAssertEqual(Set(feature.outgoing("build").map(\.to)), Set(parallel))
+        XCTAssertEqual(Set(feature.incoming("reviews").map(\.from)), Set(parallel))
         let back = try XCTUnwrap(feature.outgoing("reviews").first { $0.to == "build" })
-        XCTAssertEqual(back.when, "any(changes)")
+        XCTAssertEqual(back.when, "any(changes|fail)")
         XCTAssertEqual(back.max, 2)
         XCTAssertEqual(back.exhausted, "needs-human")
         XCTAssertEqual(feature.outgoing("reviews").first { $0.to == "approver" }?.when, "all(pass)")
@@ -120,10 +121,11 @@ final class WorkflowFilesTests: XCTestCase {
         let targets = { (arrivals: [String]) in
             EdgeCondition.firing(from: "reviews", arrivals: arrivals, in: feature).map(\.to)
         }
-        XCTAssertEqual(targets(["pass", "pass", "pass", "pass"]), ["approver"])
-        XCTAssertEqual(targets(["pass", "changes", "pass", "pass"]), ["build"])
-        XCTAssertEqual(targets(["escalate", "changes", "pass", "pass"]), ["needs-human"], "escalation outranks changes")
-        XCTAssertEqual(EdgeCondition.firing(from: "build", arrivals: ["pass"], in: feature).map(\.to), ["security", "ux", "ui", "code"])
+        XCTAssertEqual(targets(["pass", "pass", "pass", "pass", "pass"]), ["approver"])
+        XCTAssertEqual(targets(["pass", "changes", "pass", "pass", "pass"]), ["build"])
+        XCTAssertEqual(targets(["fail", "pass", "pass", "pass", "pass"]), ["build"], "failing checks go back too")
+        XCTAssertEqual(targets(["escalate", "changes", "pass", "pass", "fail"]), ["needs-human"], "escalation outranks changes")
+        XCTAssertEqual(EdgeCondition.firing(from: "build", arrivals: ["pass"], in: feature).map(\.to), ["checks", "security", "ux", "ui", "code"])
         XCTAssertEqual(EdgeCondition.firing(from: "build", arrivals: ["escalate"], in: feature).map(\.to), [], "no path: the engine asks you")
         XCTAssertEqual(EdgeCondition.firing(from: "security", arrivals: ["changes"], in: feature).map(\.to), ["reviews"], "every verdict reaches the join")
         XCTAssertTrue(EdgeCondition("needs-info|not-a-bug").matches(["not-a-bug"]))

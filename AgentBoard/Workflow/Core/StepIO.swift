@@ -71,7 +71,13 @@ enum VerdictParser {
         let kind = (object["kind"] as? String).flatMap { ItemKind(rawValue: $0.lowercased()) } ?? .feature
         let priority = (object["priority"] as? String).flatMap { ItemPriority(rawValue: $0.lowercased()) } ?? .medium
         let components = (object["components"] as? [Any] ?? []).compactMap { $0 as? String }
-        return ProposedItem(kind: kind, title: title, body: object["body"] as? String ?? "", priority: priority, components: components)
+        // Titles of earlier items, or their numbers in the list.
+        let dependsOn = (object["dependsOn"] as? [Any] ?? object["depends_on"] as? [Any] ?? []).compactMap { entry -> String? in
+            if let title = entry as? String { return title }
+            return (entry as? NSNumber)?.stringValue
+        }
+        return ProposedItem(kind: kind, title: title, body: object["body"] as? String ?? "", priority: priority, components: components,
+                            dependsOn: dependsOn)
     }
 }
 

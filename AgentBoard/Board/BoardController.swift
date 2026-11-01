@@ -114,6 +114,7 @@ final class BoardController: NSObject, ObservableObject {
         let opened = ProjectWorkspace.open(project)
         workspace = opened
         if opened == nil, let problem = ProjectWorkspace.openFailure { startupProblems.append(problem) }
+        if let upgraded = opened?.upgradeBuiltIns(), !upgraded.isEmpty { startupProblems.append(Self.upgradeNote(upgraded)) }
         let crashes = CrashReports.sinceLastLaunch()
         if let latest = crashes.first {
             Log.error("AgentBoard quit unexpectedly last time; crash reports: \(crashes.map(\.path).joined(separator: ", "))")
@@ -216,6 +217,11 @@ final class BoardController: NSObject, ObservableObject {
         if let repository = record.worktreeOf, !folderExists(repository) { return "its repository \(repository) is gone" }
         if WorktreeSweep.isOrphaned(record.cwd) { return "its git worktree \(record.cwd) lost its repository" }
         return nil
+    }
+
+    /// "Updated the built-in files you hadn't changed in .agentboard: workflows/feature.yml, agents/merge-resolver.md"
+    static func upgradeNote(_ files: [String]) -> String {
+        "Updated the built-in files you hadn't changed in .agentboard: " + files.joined(separator: ", ")
     }
 
     static func folderExists(_ path: String) -> Bool {
@@ -436,6 +442,7 @@ final class BoardController: NSObject, ObservableObject {
         if restored { workspace?.runs.boardRestored() }
         Log.info("Opened \(url.path)")
         if workspace == nil, let problem = ProjectWorkspace.openFailure { showError(problem) }
+        if let upgraded = workspace?.upgradeBuiltIns(), !upgraded.isEmpty { showToast(Self.upgradeNote(upgraded)) }
         revision += 1
         scheduleSave()
     }

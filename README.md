@@ -213,6 +213,18 @@ made) and `end`.
 - `merge` follows the project's policy. With `auto`, a repository with a GitHub remote gets a pull request through `gh`,
   and any other repository gets a local merge, through a temporary worktree when your checkout isn't on `main`.
   Changes that touch a human-review path (payments, auth, migrations, infrastructure…) wait for you first.
+- Before it lands, the merge brings the latest `main` into the run's branch, so parallel runs never overwrite each
+  other. When that changed the code (or nothing has checked these commits yet), it runs the checks of the components
+  the item touches on exactly what will land. Merges into the same repository go one at a time. A conflict
+  (verdict `conflict`) goes to the **merge resolver** agent, which keeps both sides' work and commits the merge;
+  checks failing on the merged result (`fail`) go back to the builder. A workflow without those steps stops and asks
+  you, with the merge left in progress in the run's worktree to resolve by hand before **Retry Step**.
+- The feature workflow runs the checks alongside its four reviewers; failing checks go back to the builder with the
+  review findings.
+- Backlog items can depend on each other (`depends-on` in an item's file; the planner and the designer fill it in).
+  The idea workflow builds three items at a time, each starting once the items it depends on are merged. When nothing
+  can start any more (an item it depends on failed), the backlog step ends and names what's blocked.
+- Built-in workflows and agents you haven't edited are updated when you open a project, and a toast lists them.
 - Runs survive a relaunch: the consoles resume their sessions and the steps carry on, with their timeouts set again.
 - Opening another project folder pauses this project's runs where they are; a check or merge that finishes meanwhile
   is done again when you open the project again, and consoles that finished unheard are asked to report again.

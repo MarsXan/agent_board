@@ -4,32 +4,35 @@ import Foundation
 enum BuiltInWorkflows {
     static let files: [(id: String, text: String)] = [
         ("feature", #"""
-        # A spec, a build, four reviews in parallel, then an approver. Changes go back to the
-        # builder at most twice; after that, or when the approver escalates, the run waits for you.
+        # A spec, a build, then the checks and four reviews in parallel, then an approver. Changes and failing
+        # checks go back to the builder at most twice; after that, or when the approver escalates, the run waits
+        # for you. The merge brings in the latest main first; conflicts go to the merge resolver.
         id: feature
         name: Feature
-        description: Spec writer, builder, security, UX, UI and code reviews in parallel, then an approver.
+        description: Spec writer, builder, then checks with security, UX, UI and code reviews in parallel, then an approver.
         for: [feature]
         start: spec
         nodes:
           spec: { kind: agent, role: spec-writer }
           build: { kind: agent, role: builder, session: resume }
+          checks: { kind: check, title: "Tests, lint and build" }
           security: { kind: agent, role: security-reviewer }
           ux: { kind: agent, role: ux-reviewer }
           ui: { kind: agent, role: ui-reviewer, title: UI design }
           code: { kind: agent, role: code-reviewer }
-          reviews: { kind: join, title: Wait for all reviews, wait: all }
+          reviews: { kind: join, title: Wait for the checks and reviews, wait: all }
           approver: { kind: agent, role: approver }
           merge: { kind: git, title: Merge to main, action: merge }
-          needs-human: { kind: human, title: Needs you, ask: "The approver escalated, or the reviewers still want changes after two rounds. Approve to merge, send it back with a note, or reject it." }
+          resolve: { kind: agent, role: merge-resolver, title: Resolve conflicts with main }
+          needs-human: { kind: human, title: Needs you, ask: "The approver escalated, or the change still has review findings or failing checks after two rounds, or it can't merge cleanly. Approve to merge, send it back with a note, or reject it." }
           done: { kind: end }
           stopped: { kind: end, title: Stopped, outcome: cancelled }
         edges:
           - spec -> build
-          - build -> security, ux, ui, code
-          - security, ux, ui, code -> reviews
+          - build -> checks, security, ux, ui, code
+          - checks, security, ux, ui, code -> reviews
           - { from: reviews, to: needs-human, when: any(escalate), label: escalated }
-          - { from: reviews, to: build, when: any(changes), max: 2, exhausted: needs-human, label: changes (max 2) }
+          - { from: reviews, to: build, when: "any(changes|fail)", max: 2, exhausted: needs-human, label: changes or failing checks (max 2) }
           - { from: reviews, to: approver, when: all(pass), label: all pass }
           - { from: approver, to: merge, when: approve, label: Approve }
           - { from: approver, to: needs-human, when: escalate, label: Escalate }
@@ -37,6 +40,10 @@ enum BuiltInWorkflows {
           - { from: needs-human, to: build, when: sent-back, label: Send back }
           - { from: needs-human, to: stopped, when: rejected, label: Reject }
           - merge -> done
+          - { from: merge, to: resolve, when: conflict, label: conflicts with main }
+          - { from: merge, to: build, when: fail, max: 1, exhausted: needs-human, label: checks fail with main }
+          - { from: resolve, to: merge, when: pass, max: 3, exhausted: needs-human }
+          - { from: resolve, to: needs-human, when: escalate }
         """#),
 
         ("bug", #"""
@@ -57,6 +64,7 @@ enum BuiltInWorkflows {
           reviews: { kind: join, title: Wait for both reviews, wait: all }
           approver: { kind: agent, role: approver }
           merge: { kind: git, title: Merge to main, action: merge }
+          resolve: { kind: agent, role: merge-resolver, title: Resolve conflicts with main }
           needs-human: { kind: human, title: Needs you, ask: "The fix needs your decision. Approve to merge, send it back with a note, or reject it." }
           done: { kind: end }
           stopped: { kind: end, title: Stopped, outcome: cancelled }
@@ -80,12 +88,16 @@ enum BuiltInWorkflows {
           - { from: needs-human, to: fix, when: sent-back, label: Send back }
           - { from: needs-human, to: stopped, when: rejected, label: Reject }
           - merge -> done
+          - { from: merge, to: resolve, when: conflict, label: conflicts with main }
+          - { from: merge, to: fix, when: fail, max: 1, exhausted: needs-human, label: checks fail with main }
+          - { from: resolve, to: merge, when: pass, max: 3, exhausted: needs-human }
+          - { from: resolve, to: needs-human, when: escalate }
         """#),
 
         ("idea", #"""
         # From an idea to a running project: a PRD you approve, an architecture reviewed for security and
         # delivery that you approve, a backlog, a skeleton that passes its checks, then every backlog item
-        # through its own workflow.
+        # through its own workflow, three at a time, each starting once the items it depends on are merged.
         id: idea
         name: Idea to project
         description: PRD, architecture with reviews, backlog, skeleton, then the backlog through the factory.
@@ -113,7 +125,8 @@ enum BuiltInWorkflows {
           checks: { kind: check, title: "Tests, lint and build" }
           skeleton-gate: { kind: human, title: Approve the skeleton, ask: "The skeleton is ready. Approve to merge it and start building the backlog, or send it back." }
           merge: { kind: git, title: Merge to main, action: merge }
-          factory: { kind: workflow, title: Build the backlog, workflow: children, parallel: 1 }
+          resolve: { kind: agent, role: merge-resolver, title: Resolve conflicts with main }
+          factory: { kind: workflow, title: Build the backlog, workflow: children, parallel: 3 }
           done: { kind: end }
           stopped: { kind: end, title: Stopped, outcome: cancelled }
         edges:
@@ -136,6 +149,10 @@ enum BuiltInWorkflows {
           - { from: skeleton-gate, to: scaffold, when: sent-back }
           - { from: skeleton-gate, to: stopped, when: rejected }
           - merge -> factory
+          - { from: merge, to: resolve, when: conflict, label: conflicts with main }
+          - { from: merge, to: scaffold, when: fail, max: 1, exhausted: skeleton-gate, label: checks fail with main }
+          - { from: resolve, to: merge, when: pass, max: 3, exhausted: skeleton-gate }
+          - { from: resolve, to: skeleton-gate, when: escalate }
           - factory -> done
         """#),
 
@@ -152,6 +169,7 @@ enum BuiltInWorkflows {
           checks: { kind: check, title: "Tests, lint and build" }
           code: { kind: agent, role: code-reviewer }
           merge: { kind: git, title: Merge to main, action: merge }
+          resolve: { kind: agent, role: merge-resolver, title: Resolve conflicts with main }
           needs-human: { kind: human, title: Needs you, ask: "This chore needs your decision. Approve to merge, send it back with a note, or reject it." }
           done: { kind: end }
           stopped: { kind: end, title: Stopped, outcome: cancelled }
@@ -167,6 +185,10 @@ enum BuiltInWorkflows {
           - { from: needs-human, to: build, when: sent-back, label: Send back }
           - { from: needs-human, to: stopped, when: rejected, label: Reject }
           - merge -> done
+          - { from: merge, to: resolve, when: conflict, label: conflicts with main }
+          - { from: merge, to: build, when: fail, max: 1, exhausted: needs-human, label: checks fail with main }
+          - { from: resolve, to: merge, when: pass, max: 3, exhausted: needs-human }
+          - { from: resolve, to: needs-human, when: escalate }
         """#),
 
         ("release", #"""
@@ -181,6 +203,7 @@ enum BuiltInWorkflows {
           checks: { kind: check, title: Full checks }
           gate: { kind: human, title: Approve the release, ask: "The version, changelog and checks are ready. Approve to merge and tag the release." }
           merge: { kind: git, title: Merge to main, action: merge }
+          resolve: { kind: agent, role: merge-resolver, title: Resolve conflicts with main }
           tag: { kind: git, title: Tag the release, action: tag }
           done: { kind: end }
           stopped: { kind: end, title: Stopped, outcome: cancelled }
@@ -192,6 +215,10 @@ enum BuiltInWorkflows {
           - { from: gate, to: prepare, when: sent-back }
           - { from: gate, to: stopped, when: rejected }
           - merge -> tag
+          - { from: merge, to: resolve, when: conflict, label: conflicts with main }
+          - { from: merge, to: prepare, when: fail, max: 1, exhausted: gate, label: checks fail with main }
+          - { from: resolve, to: merge, when: pass, max: 3, exhausted: gate }
+          - { from: resolve, to: gate, when: escalate }
           - tag -> done
         """#),
 
@@ -208,6 +235,7 @@ enum BuiltInWorkflows {
           security: { kind: agent, role: security-reviewer }
           gate: { kind: human, title: Approve the hotfix, ask: "Approve to merge this hotfix, send it back with a note, or reject it." }
           merge: { kind: git, title: Merge to main, action: merge }
+          resolve: { kind: agent, role: merge-resolver, title: Resolve conflicts with main }
           done: { kind: end }
           stopped: { kind: end, title: Stopped, outcome: cancelled }
         edges:
@@ -220,6 +248,10 @@ enum BuiltInWorkflows {
           - { from: gate, to: fix, when: sent-back }
           - { from: gate, to: stopped, when: rejected }
           - merge -> done
+          - { from: merge, to: resolve, when: conflict, label: conflicts with main }
+          - { from: merge, to: fix, when: fail, max: 1, exhausted: gate, label: checks fail with main }
+          - { from: resolve, to: merge, when: pass, max: 3, exhausted: gate }
+          - { from: resolve, to: gate, when: escalate }
         """#),
 
         ("spike", #"""

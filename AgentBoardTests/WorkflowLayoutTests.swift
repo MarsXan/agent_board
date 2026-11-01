@@ -20,9 +20,9 @@ final class WorkflowLayoutTests: XCTestCase {
         let spine = ["spec", "build", "reviews", "approver", "merge", "done"]
         XCTAssertEqual(Set(spine.compactMap { at[$0]?.x }).count, 1, "the main flow is one column: \(spine.map { at[$0]! })")
         XCTAssertEqual(spine.compactMap { at[$0]?.y }, spine.compactMap { at[$0]?.y }.sorted(), "and runs down")
-        let reviewers = ["security", "ux", "ui", "code"]
-        XCTAssertEqual(Set(reviewers.compactMap { at[$0]?.y }).count, 1, "the reviews share a row")
-        XCTAssertEqual(reviewers.compactMap { at[$0]?.x }.reduce(0, +) / 4, at["build"]!.x, accuracy: 1, "centered under the builder")
+        let parallel = ["checks", "security", "ux", "ui", "code"]
+        XCTAssertEqual(Set(parallel.compactMap { at[$0]?.y }).count, 1, "the checks and reviews share a row")
+        XCTAssertEqual(parallel.compactMap { at[$0]?.x }.reduce(0, +) / 5, at["build"]!.x, accuracy: 1, "centered under the builder")
 
         let needsHuman = try XCTUnwrap(at["needs-human"]), stopped = try XCTUnwrap(at["stopped"])
         XCTAssertGreaterThan(needsHuman.x, at["merge"]!.x, "your gate sits to the side")

@@ -196,7 +196,8 @@ struct WorkflowNode: Equatable, Codable, Identifiable {
         switch kind {
         case .agent: role?.verdicts ?? ["pass", "changes", "escalate"]
         case .human: ["approved", "rejected", "sent-back"]
-        case .check, .git, .workflow: ["pass", "fail"]
+        case .git: ["pass", "fail", "conflict"]
+        case .check, .workflow: ["pass", "fail"]
         case .join, .end: []
         }
     }
@@ -251,6 +252,8 @@ struct WorkItem: Equatable, Codable, Identifiable {
     var workflow: String?
     /// The item whose run created this one (an idea's backlog).
     var parent: String?
+    /// Items that must be done (merged) before this one starts, by ID.
+    var dependsOn: [String] = []
     var created = Date()
     var body = ""
 

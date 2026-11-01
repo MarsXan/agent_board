@@ -250,10 +250,35 @@ final class ProjectWorkspace: ObservableObject {
         for workflow in proposal.workflows { try save(workflow) }
         let title = WorkItem.title(from: idea)
         let item = try addItem(kind: .idea, title: title.isEmpty ? merged.name : title, body: idea)
-        for entry in proposal.backlog {
+        let backlog = try proposal.backlog.map { entry in
             try addItem(kind: entry.kind, title: entry.title, body: entry.body, priority: entry.priority,
                         components: entry.components, parent: item.id)
         }
+        let dependencies = Backlog.dependencies(of: proposal.backlog, ids: backlog.map(\.id), existing: [])
+        for (var child, needs) in zip(backlog, dependencies) where !needs.isEmpty {
+            child.dependsOn = needs
+            try save(child)
+        }
         return item
+    }
+
+    /// Replaces built-in workflows and agents that were never edited with their current versions, and adds the
+    /// built-in agents the workflows use that the project doesn't have. Returns the files it wrote.
+    @discardableResult
+    func upgradeBuiltIns() -> [String] {
+        let upgrades = BuiltInHistory.upgrades(workflows: workflows, roles: roles)
+        var written: [String] = []
+        for workflow in upgrades.workflows {
+            if Log.attempt("Couldn't update the built-in workflow \(workflow.id)", { try save(workflow) }) != nil {
+                written.append("workflows/\(workflow.id).yml")
+            }
+        }
+        for role in upgrades.roles {
+            if Log.attempt("Couldn't write the built-in agent \(role.name)", { try save(role) }) != nil {
+                written.append("agents/\(role.name).md")
+            }
+        }
+        if !written.isEmpty { Log.info("Updated built-in files in \(files.folder.path): \(written.joined(separator: ", "))") }
+        return written
     }
 }

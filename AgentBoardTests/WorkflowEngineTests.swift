@@ -33,7 +33,11 @@ final class WorkflowEngineTests: XCTestCase {
                 step(node, run.node(node).round)
             case .runGit(let node, let action):
                 trace.append("\(node):\(action.rawValue)")
-                pending += machine.finish(StepRecord(node: node, round: 1, verdict: "pass"), in: &run)
+                let round = run.node(node).round
+                let script = verdicts[node] ?? []
+                let verdict = script.isEmpty ? "pass" : script[min(round - 1, script.count - 1)]
+                if verdict != "pass" { trace.append("\(node)#\(round):\(verdict)") }
+                pending += machine.finish(StepRecord(node: node, round: round, verdict: verdict), in: &run)
             case .startChildren(let node):
                 trace.append("\(node):children")
                 pending += machine.finish(StepRecord(node: node, round: 1, verdict: "pass"), in: &run)
@@ -58,7 +62,7 @@ final class WorkflowEngineTests: XCTestCase {
     func testFeatureHappyPath() throws {
         let (run, trace) = play(try workflow("feature"))
         XCTAssertEqual(run.status, .done)
-        XCTAssertEqual(trace.filter { $0.contains("#") }, ["spec#1:pass", "build#1:pass", "security#1:pass", "ux#1:pass",
+        XCTAssertEqual(trace.filter { $0.contains("#") }, ["spec#1:pass", "build#1:pass", "checks#1:pass", "security#1:pass", "ux#1:pass",
                                                            "ui#1:pass", "code#1:pass", "approver#1:approve"])
         XCTAssertEqual(Array(trace.suffix(2)), ["merge:merge", "finished:done"])
     }
@@ -80,7 +84,7 @@ final class WorkflowEngineTests: XCTestCase {
         _ = machine.start(&run)
         _ = machine.finish(StepRecord(node: "spec", round: 1, verdict: "pass"), in: &run)
         _ = machine.finish(StepRecord(node: "build", round: 1, verdict: "pass"), in: &run)
-        for node in ["security", "ux", "ui"] { _ = machine.finish(StepRecord(node: node, round: 1, verdict: "pass"), in: &run) }
+        for node in ["checks", "security", "ux", "ui"] { _ = machine.finish(StepRecord(node: node, round: 1, verdict: "pass"), in: &run) }
         XCTAssertEqual(run.node("build").status, .done, "the join waits for the fourth review")
         let effects = machine.finish(StepRecord(node: "code", round: 1, verdict: "changes", summary: "Two problems",
                                                 findings: [Finding(severity: "high", file: "Login.swift", line: 42, evidence: "force unwrap", suggestion: "guard let")]),
@@ -222,15 +226,51 @@ final class WorkflowEngineTests: XCTestCase {
         XCTAssertNil(skip(builder, nil), "components the project doesn't have don't skip anything")
     }
 
+    // MARK: Merging into a moving main
+
+    func testConflictsWithMainGoToTheResolver() throws {
+        let (run, trace) = play(try workflow("feature"), verdicts: ["merge": ["conflict", "pass"]])
+        XCTAssertEqual(run.status, .done)
+        XCTAssertEqual(trace.filter { $0.hasPrefix("merge#") || $0.hasPrefix("resolve#") }, ["merge#1:conflict", "resolve#1:pass"])
+        XCTAssertEqual(trace.filter { $0 == "merge:merge" }.count, 2, "the merge runs again once the conflicts are resolved")
+        XCTAssertTrue(run.nodes["resolve"]?.feedback?.contains("conflict") ?? false, "the resolver gets the merge's report")
+    }
+
+    func testChecksFailingWithMainGoBackToTheBuilder() throws {
+        let (run, trace) = play(try workflow("feature"), verdicts: ["merge": ["fail", "pass"]])
+        XCTAssertEqual(run.status, .done)
+        XCTAssertEqual(run.node("build").round, 2, "the builder fixes what main's changes broke")
+        XCTAssertEqual(trace.filter { $0 == "merge:merge" }.count, 2)
+    }
+
+    func testFailingChecksGoBackWithTheReviews() throws {
+        let (run, trace) = play(try workflow("feature"), verdicts: ["checks": ["fail", "pass"]])
+        XCTAssertEqual(run.status, .done)
+        XCTAssertEqual(run.node("build").round, 2)
+        XCTAssertTrue(trace.contains("checks#2:pass"))
+        XCTAssertFalse(trace.contains { $0.hasPrefix("approver#1") && run.node("build").round == 1 }, "no approval before the checks pass")
+    }
+
+    func testEveryMergeHasAResolver() throws {
+        for workflow in BuiltInWorkflows.all where workflow.nodes.contains(where: { $0.kind == .git && $0.action == .merge }) {
+            let merge = try XCTUnwrap(workflow.nodes.first { $0.kind == .git && $0.action == .merge })
+            let conditions = Set(workflow.outgoing(merge.id).compactMap(\.when))
+            XCTAssertTrue(conditions.contains("conflict"), "\(workflow.id) sends conflicts somewhere")
+            XCTAssertTrue(conditions.contains("fail"), "\(workflow.id) sends failing checks somewhere")
+        }
+        XCTAssertEqual(try workflow("idea").node("factory")?.parallel, 3)
+    }
+
     // MARK: Steps that stop
 
-    /// The feature workflow up to its four parallel reviews.
+    /// The feature workflow up to its four parallel reviews, with the checks beside them passed.
     private func atReviews() throws -> (WorkflowMachine, RunState) {
         let machine = WorkflowMachine(workflow: try workflow("feature"), roles: BuiltInRoles.all)
         var run = RunState(id: "r", itemID: "i", workflowID: "feature", branch: "ab/x")
         _ = machine.start(&run)
         _ = machine.finish(StepRecord(node: "spec", round: 1, verdict: "pass"), in: &run)
         _ = machine.finish(StepRecord(node: "build", round: 1, verdict: "pass"), in: &run)
+        _ = machine.finish(StepRecord(node: "checks", round: 1, verdict: "pass"), in: &run)
         return (machine, run)
     }
 
