@@ -221,7 +221,7 @@ struct ItemCard: View {
                 Image(systemName: item.kind.symbol).font(.system(size: 11))
                 Text(item.kind.title).font(.system(size: 10, weight: .semibold))
                 Spacer()
-                if let size = item.size { Badge(text: size.rawValue) }
+                if let size = item.size { Badge(text: "\(size.rawValue) item") }
                 if item.priority == .high || item.priority == .urgent {
                     Badge(text: item.priority.rawValue, color: item.priority == .urgent ? .red : Color(nsColor: Theme.needsYou))
                 }
@@ -298,6 +298,7 @@ struct ItemDetailView: View {
                 if let run, let workflow { steps(run, workflow) }
                 children
                 if let run, !run.records.isEmpty { timeline(run) }
+                if let run { screenshots(run) }
                 if let run { artifacts(run) }
                 if let run { log(run) }
             }
@@ -310,8 +311,8 @@ struct ItemDetailView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Label(item.kind.title, systemImage: item.kind.symbol).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-                Badge(text: item.priority.rawValue)
-                if let size = item.size { Badge(text: size.rawValue) }
+                Badge(text: "\(item.priority.rawValue) priority")
+                if let size = item.size { Badge(text: "\(size.rawValue) item") }
                 if let run { Badge(text: run.hold != nil && !run.status.isFinished ? "paused" : run.status.rawValue, color: run.tint) }
                 if let run, let spent = run.spent, spent > 0 {
                     Text(spendingText(run, spent)).font(.system(size: 10)).foregroundStyle(.secondary)
@@ -563,9 +564,39 @@ struct ItemDetailView: View {
         }
     }
 
+    /// What the reviewers saw, as thumbnails; a click opens the picture.
+    @ViewBuilder
+    private func screenshots(_ run: RunState) -> some View {
+        let pictures = runs.screenshots(of: run.id)
+        if !pictures.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Screenshots (\(pictures.count))").font(.system(size: 12, weight: .semibold))
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        ForEach(pictures, id: \.self) { url in
+                            Button { NSWorkspace.shared.open(url) } label: {
+                                VStack(spacing: 3) {
+                                    if let image = NSImage(contentsOf: url) {
+                                        Image(nsImage: image).resizable().aspectRatio(contentMode: .fit).frame(height: 150)
+                                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                                    }
+                                    Text(url.deletingPathExtension().lastPathComponent).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .help(url.path)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     @ViewBuilder
     private func artifacts(_ run: RunState) -> some View {
-        let files = Array(Set(run.records.flatMap(\.artifacts))).sorted()
+        // Screenshots show above, as pictures.
+        let screenshots = runs.screenshotsFolder(run.id).path
+        let files = Array(Set(run.records.flatMap(\.artifacts))).filter { !$0.hasPrefix(screenshots) }.sorted()
         if !files.isEmpty, let worktree = run.worktrees.values.sorted().first {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Artifacts").font(.system(size: 12, weight: .semibold))

@@ -146,6 +146,7 @@ final class BoardController: NSObject, ObservableObject {
             if tile.runID != nil { self.workspace?.runs.consoleEvent(event, tile: tile) }
         }
         HookBridge.shared.start()
+        ScreenshotTools.install()
         Notifier.shared.onOpen = { [weak self] id in self?.reveal(tileID: id) }
         Notifier.shared.onOpenRun = { [weak self] id in self?.revealRun(id) }
         Notifier.shared.setUp()

@@ -126,6 +126,8 @@ enum StepPrompt {
         /// The start of the code map, and the file with all of it.
         var codeMap: String?
         var codeMapFile: String?
+        /// Where a step that looks at the app keeps its screenshots.
+        var screenshotsFolder: String?
     }
 
     static func task(_ context: Context) -> String {
@@ -184,6 +186,12 @@ enum StepPrompt {
             lines.append("These items already exist. Refine the plan around them and propose only what's missing.")
             lines += context.backlog.map { "- \($0)" }
         }
+        if let seeing = seeingTheApp(context) {
+            lines.append("")
+            lines.append("## Seeing the app")
+            lines.append("")
+            lines += seeing
+        }
         if let feedback = state.feedback, !feedback.isEmpty {
             lines.append("")
             lines.append("## Feedback to address")
@@ -225,6 +233,36 @@ enum StepPrompt {
                          + "when unsure about one, include it. Later steps for components left out are skipped.")
         }
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// How a step that looks at the app (its agent's instructions mention screenshots) can: the screenshot tools for
+    /// the components it works on, and where to keep the pictures. Nil for other steps.
+    static func seeingTheApp(_ context: Context) -> [String]? {
+        guard context.role?.prompt.lowercased().contains("screenshot") ?? false else { return nil }
+        let folder = context.screenshotsFolder ?? "screenshots"
+        let components = KnowledgePacks.components(of: context.node, item: context.item, in: context.project)
+        let kinds = Set(components.map(\.kind))
+        var lines = ["Save pictures in `\(folder)/`, read each one with the Read tool, list them in `artifacts`, and name the "
+                     + "screenshot behind each finding. Take them on this branch's code, in its worktree."]
+        if !kinds.isDisjoint(with: ["web", "dashboard"]) || kinds.isEmpty {
+            lines.append("- Web: start the dev server in the background, wait until it answers, then "
+                         + "`ab-screenshot-web <url> \(folder)/<name>.png [width] [height]` (try 1280 800 and 390 844 for a phone); stop the server afterwards.")
+        }
+        if kinds.contains("mobile-ios") || kinds.isEmpty {
+            lines.append("- iOS: in the app's folder, `ab-screenshot-ios \(folder)/<name>.png` builds it, runs it on a simulator and "
+                         + "captures it; add `-dark` for dark mode, `-url <deep link>` to open a screen, `-scheme`/`-workspace` when the "
+                         + "names differ. When you're done, `ab-screenshot-ios -done` shuts the simulator down (only if it started it).")
+        }
+        if !kinds.isDisjoint(with: ["mobile-android", "kmp"]) {
+            lines.append("- Android: install the app (`./gradlew installDebug`) on a running emulator, then "
+                         + "`ab-screenshot-android \(folder)/<name>.png <package>/<.Activity>`.")
+        }
+        if !kinds.isDisjoint(with: ["flutter", "react-native"]) {
+            lines.append("- Flutter or React Native: run it on the iOS simulator (`flutter run -d <simulator>`, `npx react-native run-ios`) "
+                         + "and capture it with `xcrun simctl io booted screenshot \(folder)/<name>.png`.")
+        }
+        lines.append("If the app can't run here, say so in your summary and review the code alone.")
+        return lines
     }
 
     /// Whether the step should name the components the item changes: the item names none yet, the project

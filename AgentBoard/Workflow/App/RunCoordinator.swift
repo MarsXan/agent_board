@@ -342,7 +342,8 @@ final class RunCoordinator: ObservableObject {
         let context = StepPrompt.Context(project: workspace.config, item: item, workflow: workflow, node: node,
                                          role: workspace.role(node.role), run: current, stepTitle: stepTitle,
                                          workdir: workdir, earlier: earlier, backlog: backlog, packs: packs,
-                                         codeMap: map.map { CodeMap.summary(of: $0.text) }, codeMapFile: map.flatMap { $0.file.isEmpty ? nil : $0.file })
+                                         codeMap: map.map { CodeMap.summary(of: $0.text) }, codeMapFile: map.flatMap { $0.file.isEmpty ? nil : $0.file },
+                                         screenshotsFolder: screenshotsFolder(runID).path)
         let file = taskFile(runID, nodeID, round: state.round)
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -457,6 +458,18 @@ final class RunCoordinator: ObservableObject {
         guard Log.attempt("Couldn't write the code map for \(runID)", { try text.write(to: file, atomically: true, encoding: .utf8) }) != nil
         else { return (text, "") }
         return (text, file.path)
+    }
+
+    /// Where a run's reviewers keep their screenshots (inside the run's folder, which its agents may write to).
+    func screenshotsFolder(_ runID: String) -> URL {
+        folder(runID).appendingPathComponent("screenshots", isDirectory: true)
+    }
+
+    /// A run's screenshots, newest first.
+    func screenshots(of runID: String) -> [URL] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: screenshotsFolder(runID), includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        func modified(_ url: URL) -> Date { (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast }
+        return files.filter { ["png", "jpg", "jpeg"].contains($0.pathExtension.lowercased()) }.sorted { modified($0) > modified($1) }
     }
 
     /// Saves the size a step gave the item, when it had none.

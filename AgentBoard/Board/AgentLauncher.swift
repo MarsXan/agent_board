@@ -84,6 +84,8 @@ enum AgentLauncher {
     static func environment(console: String, name: String, account: String?) -> [String] {
         var env = baseEnvironment()
         env["CLAUDE_CONFIG_DIR"] = ClaudeAccounts.environmentValue(for: account)
+        // ab-screenshot-web, -ios and -android, for agents to look at what they build.
+        env["PATH"] = ScreenshotTools.folder + ":" + (env["PATH"] ?? "")
         env["TERM_PROGRAM"] = "AgentBoard"
         env["AGENTBOARD_CONSOLE"] = console
         env["AGENTBOARD_TILE_NAME"] = name

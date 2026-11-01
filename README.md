@@ -222,6 +222,13 @@ made) and `end`.
   files they hold, its key files (entry points, manifests, schemas), the docs (PRD, architecture, ADRs, specs,
   `CLAUDE.md`) and where work happened lately, with every folder and its files in `codemap.md` in the run's folder.
   It's made from git's file list for each step, so it's free and current, and agents explore less.
+- **Reviewers look at the running app.** AgentBoard puts three commands on its consoles' PATH: `ab-screenshot-web`
+  (a page in headless Chrome, or Playwright), `ab-screenshot-ios` (builds the app, runs it on an iPhone simulator of
+  the newest iOS with a clean status bar, and captures it; `-dark`, `-url <deep link>`, and `-done` to shut down the
+  simulator only if it started it) and `ab-screenshot-android` (a running emulator). An agent whose instructions
+  mention screenshots, like the UI and UX reviewers, gets a "Seeing the app" section in its task with the right
+  commands for the components and a folder in the run; it reads the pictures and points to them in its findings,
+  and the item shows them.
 - A step that works on one component passes at once, without a console, when the item lists the components it touches
   and that one isn't among them. That keeps per-component builders and scoped reviewers fast. An item that names no
   components gets them from its first agent step, which is asked which components the change touches.

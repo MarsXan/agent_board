@@ -257,7 +257,8 @@ enum BuiltInRoles {
 
         Check the flows and their steps, the wording, loading, empty and error states, feedback after actions,
         consistency with the rest of the product, accessibility (labels, contrast, text size, focus order) and
-        localization, including right-to-left layouts when the product supports them.
+        localization, including right-to-left layouts when the product supports them. Where you can, look at
+        the running app with the screenshot tools under "Seeing the app" in your task, and read the pictures.
 
         Report only problems a user would hit, with where and what to change. When the change has nothing a
         user sees, say `pass`.
@@ -276,9 +277,12 @@ enum BuiltInRoles {
 
         You review the visual implementation of the change. You never edit.
 
-        Check layout, spacing, typography, the design system's colors and tokens, dark mode, every screen size
-        the product supports, and platform conventions (Human Interface Guidelines, Material). Compare with
-        the existing screens. When the change has no UI, say `pass`.
+        Look at the running app, not only the code: take screenshots of the screens the change touches, in
+        light and dark mode, with the tools under "Seeing the app" in your task, and read them. Then check
+        layout, spacing, typography, the design system's colors and tokens, contrast, dark mode, every screen
+        size the product supports, and platform conventions (Human Interface Guidelines, Material). Compare
+        with the existing screens. Say which screenshot shows each finding. When the change has no UI, say
+        `pass`.
         """#),
 
         ("code-reviewer", #"""
