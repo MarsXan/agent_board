@@ -18,7 +18,10 @@ Requires macOS 14+, Xcode 26, [xcodegen](https://github.com/yonaskolb/XcodeGen) 
 scripts/run.sh
 ```
 
-That generates `AgentBoard.xcodeproj` from `project.yml`, builds into `build/`, and opens the app.
+That generates `AgentBoard.xcodeproj` from `project.yml`, builds into `build/`, and opens the app. When your keychain
+has an Apple Development (or Developer ID) certificate, the app is signed with it, so macOS knows every build as the
+same app and remembers what you allowed it (reading your Desktop folder, notifications). Without one, the build is
+signed ad hoc and macOS asks again after each rebuild, holding up the launch until you answer.
 To work in Xcode, run `xcodegen generate` and open the project. Xcode asks once to trust SwiftTerm's build plugin.
 
 ## Using it

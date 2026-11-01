@@ -1,6 +1,7 @@
 import AppKit
 import SwiftTerm
 
+@MainActor
 protocol TileViewDelegate: AnyObject {
     func tileDidRequestFocus(_ tile: TileView, extendingSelection: Bool)
     func tileDidRequestClose(_ tile: TileView)
