@@ -64,6 +64,8 @@ struct StepRecord: Codable, Equatable, Identifiable {
     var output: String?
     var startedAt: Date?
     var finishedAt = Date()
+    /// What this round of the step cost (Claude's estimate), for agent steps.
+    var spent: Double?
 }
 
 struct NodeRunState: Codable, Equatable {
@@ -82,6 +84,8 @@ struct NodeRunState: Codable, Equatable {
     var stopDetail: String?
     /// Times this round was retried after a passing API error (an overloaded API).
     var apiRetries: Int?
+    /// What the current round has cost so far.
+    var spent: Double?
 }
 
 /// Why a run is waiting for a person.
@@ -92,6 +96,8 @@ struct WaitReason: Codable, Equatable {
     var isGate: Bool
     /// Findings or output that led here.
     var detail: String?
+    /// When the run started waiting.
+    var since: Date?
 }
 
 struct LedgerEntry: Codable, Equatable {
@@ -139,11 +145,26 @@ struct RunState: Codable, Equatable, Identifiable {
     var installed: [String: String]?
     /// A person chose to carry on past the plan's usage limit; it isn't checked for this run until then.
     var planOverride: Date?
+    /// Seconds the run spent waiting for a person, over all its questions.
+    var waited: Double?
 
     /// Waiting at a step, or held for spending: either way it needs a person.
     var needsPerson: Bool { status == .waiting || (hold != nil && !status.isFinished) }
 
     func node(_ id: String) -> NodeRunState { nodes[id] ?? NodeRunState() }
+
+    /// A step's console spent this much. It counts for the run, and for the step's open round; a report that comes
+    /// after the round ended (the status line can trail the Stop hook) goes on that round's record.
+    mutating func add(spent amount: Double, node nodeID: String?) {
+        spent = (spent ?? 0) + amount
+        guard let nodeID, var node = nodes[nodeID] else { return }
+        if node.status == .running || node.status == .stopped {
+            node.spent = (node.spent ?? 0) + amount
+            nodes[nodeID] = node
+        } else if let index = records.lastIndex(where: { $0.node == nodeID }) {
+            records[index].spent = (records[index].spent ?? 0) + amount
+        }
+    }
 
     func latestRecord(_ node: String) -> StepRecord? { records.last { $0.node == node } }
 

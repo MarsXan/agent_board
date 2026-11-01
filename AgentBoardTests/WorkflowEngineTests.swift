@@ -310,7 +310,9 @@ final class WorkflowEngineTests: XCTestCase {
         _ = machine.finish(StepRecord(node: "code", round: 1, verdict: "pass"), in: &run)
 
         XCTAssertEqual(machine.answer(.approved, note: nil, in: &run), [.waitForPerson(node: "ux")], "then the next one is asked")
-        XCTAssertEqual(run.waiting, WaitReason(node: "ux", message: "UX gave no verdict", isGate: false, detail: "its last words"))
+        XCTAssertEqual(run.waiting.map { WaitReason(node: $0.node, message: $0.message, isGate: $0.isGate, detail: $0.detail) },
+                       WaitReason(node: "ux", message: "UX gave no verdict", isGate: false, detail: "its last words"))
+        XCTAssertNotNil(run.waiting?.since, "the wait for the next question starts now")
         XCTAssertEqual(machine.answer(.approved, note: nil, in: &run), [.startAgent(node: "approver", round: 1)])
     }
 
@@ -332,7 +334,8 @@ final class WorkflowEngineTests: XCTestCase {
         XCTAssertEqual(machine.finish(StepRecord(node: "a", round: 1, verdict: "pass"), in: &run), [])
         XCTAssertEqual(run.waiting?.node, "b", "the gate doesn't take over the question about b")
         XCTAssertEqual(machine.answer(.sentBack, note: nil, in: &run), [.startAgent(node: "b", round: 2), .waitForPerson(node: "gate")])
-        XCTAssertEqual(run.waiting, WaitReason(node: "gate", message: "Ship it?", isGate: true, detail: nil))
+        XCTAssertEqual(run.waiting.map { WaitReason(node: $0.node, message: $0.message, isGate: $0.isGate, detail: $0.detail) },
+                       WaitReason(node: "gate", message: "Ship it?", isGate: true, detail: nil))
     }
 
     func testCancellingClearsStoppedSteps() throws {

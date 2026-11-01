@@ -33,6 +33,7 @@ struct ItemsView: View {
     @State private var creating: ItemKind?
     @State private var query = ""
     @State private var designing = false
+    @State private var reporting = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -54,6 +55,9 @@ struct ItemsView: View {
         }
         .sheet(item: $creating) { kind in
             NewItemSheet(kind: kind, workspace: workspace, board: board) { selected = $0 }
+        }
+        .sheet(isPresented: $reporting) {
+            ProjectReportSheet(workspace: workspace, runs: runs)
         }
         .sheet(isPresented: $designing) {
             DesignerSheet(workspace: workspace, board: board, idea: board.designerIdea ?? "")
@@ -77,6 +81,14 @@ struct ItemsView: View {
             TextField("Search", text: $query)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 200)
+            Button {
+                reporting = true
+            } label: {
+                Label("Report", systemImage: "chart.bar")
+            }
+            .buttonStyle(ChipButtonStyle())
+            .help("How the workflows do: time, cost, rework, and where runs wait for you")
+            .disabled(runs.runs.isEmpty)
             Button {
                 designing = true
             } label: {
@@ -296,6 +308,7 @@ struct ItemDetailView: View {
                 if let run, let hold = run.hold, !run.status.isFinished { spendingHold(run, hold) }
                 if let run, let wait = run.waiting { gate(run, wait) }
                 if let run, let workflow { steps(run, workflow) }
+                if let run, !run.records.isEmpty { report(run) }
                 children
                 if let run, !run.records.isEmpty { timeline(run) }
                 if let run { screenshots(run) }
@@ -564,6 +577,36 @@ struct ItemDetailView: View {
         }
     }
 
+    /// Where the run's time and money went.
+    private func report(_ run: RunState) -> some View {
+        let report = RunReport.make(run: run, workflow: workflow, title: { runs.title(of: $0, in: run) })
+        return DisclosureGroup {
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(Array(report.steps.enumerated()), id: \.offset) { _, step in
+                    HStack(spacing: 8) {
+                        Text(step.title + (step.round > 1 ? " · round \(step.round)" : "")).font(.system(size: 11)).lineLimit(1)
+                        Spacer()
+                        Badge(text: step.verdict, color: verdictColor(step.verdict))
+                        Text(step.kind == .human ? "—" : RunReport.duration(step.seconds))
+                            .font(.system(size: 10)).monospacedDigit().frame(width: 62, alignment: .trailing)
+                        Text(step.spent > 0 ? Spending.dollars(step.spent) : "")
+                            .font(.system(size: 10)).monospacedDigit().frame(width: 54, alignment: .trailing)
+                    }
+                    .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.top, 4)
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Report").font(.system(size: 12, weight: .semibold))
+                Text("\(RunReport.duration(report.totalSeconds)) in all: agents \(RunReport.duration(report.agentSeconds)), checks and git \(RunReport.duration(report.machineSeconds)), waiting for you \(RunReport.duration(report.waitingSeconds))"
+                     + (report.spent > 0 ? " · \(Spending.dollars(report.spent))" : "")
+                     + (report.reworkRounds > 0 ? " · \(report.reworkRounds) rework round\(report.reworkRounds == 1 ? "" : "s")" : ""))
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+        }
+    }
+
     /// What the reviewers saw, as thumbnails; a click opens the picture.
     @ViewBuilder
     private func screenshots(_ run: RunState) -> some View {
@@ -728,6 +771,85 @@ struct NewItemSheet: View {
             dismiss()
         } catch {
             board.showError("Couldn't create the item: \(error.localizedDescription)")
+        }
+    }
+}
+
+/// How the project's workflows do across all their runs.
+struct ProjectReportSheet: View {
+    @ObservedObject var workspace: ProjectWorkspace
+    @ObservedObject var runs: RunCoordinator
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let report = ProjectReport.make(runs: runs.runs, workflows: workspace.workflows, title: { runs.title(of: $1, in: $0) })
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Report").font(.title3.weight(.semibold))
+                Spacer()
+                Text("\(runs.runs.count) runs · \(Spending.dollars(report.spent)) · waited for you \(RunReport.duration(report.waitingSeconds))")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            .padding(18)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    section("Workflows") {
+                        Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 6) {
+                            GridRow {
+                                ForEach(["Workflow", "Runs", "Done", "Stopped", "Typical time", "Typical cost", "Sent back"], id: \.self) {
+                                    Text($0).font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                                }
+                            }
+                            ForEach(report.workflows, id: \.id) { line in
+                                GridRow {
+                                    Text(line.name).font(.system(size: 12, weight: .medium))
+                                    Text("\(line.runs)")
+                                    Text("\(line.done)")
+                                    Text("\(line.failed)")
+                                    Text(line.medianSeconds > 0 ? RunReport.duration(line.medianSeconds) : "—")
+                                    Text(line.medianSpent > 0 ? Spending.dollars(line.medianSpent) : "—")
+                                    Text("\(line.reworked)")
+                                }
+                                .font(.system(size: 12))
+                            }
+                        }
+                        Text("Typical: the median of runs that got done. Sent back: runs where an agent had to redo its step (changes asked for, failing checks).")
+                            .font(.system(size: 10)).foregroundStyle(.tertiary)
+                    }
+                    section("Steps that cost the most") { stepList(report.costliest) { Spending.dollars($0.spent) } }
+                    section("Steps that take the longest") { stepList(report.slowest) { RunReport.duration($0.seconds) } }
+                }
+                .padding(18)
+            }
+            Divider()
+            HStack {
+                Spacer()
+                Button("Close") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+            .padding(14)
+        }
+        .frame(width: 720, height: 560)
+    }
+
+    private func stepList(_ lines: [ProjectReport.StepLine], value: @escaping (ProjectReport.StepLine) -> String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if lines.isEmpty { Text("Nothing yet").font(.system(size: 11)).foregroundStyle(.tertiary) }
+            ForEach(lines, id: \.title) { line in
+                HStack {
+                    Text(line.title).font(.system(size: 12))
+                    Text("\(line.count) round\(line.count == 1 ? "" : "s")").font(.system(size: 10)).foregroundStyle(.secondary)
+                    Spacer()
+                    Text(value(line)).font(.system(size: 11)).monospacedDigit()
+                }
+            }
+        }
+    }
+
+    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.system(size: 13, weight: .semibold))
+            content()
         }
     }
 }

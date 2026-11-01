@@ -587,7 +587,7 @@ final class RunCoordinator: ObservableObject {
     /// What a step's console spent: added to its run, which pauses once it reaches its limit.
     func spent(_ amount: Double, by tile: TileView) {
         guard let runID = tile.runID, let run = run(runID) else { return }
-        update(runID) { $0.spent = (run.spent ?? 0) + amount }
+        update(runID) { $0.add(spent: amount, node: tile.nodeID) }
         if !run.status.isFinished, run.hold == nil, let hold = spendingHold(for: self.run(runID) ?? run) { self.hold(runID, hold) }
     }
 

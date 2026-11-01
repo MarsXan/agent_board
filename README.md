@@ -280,6 +280,10 @@ made) and `end`.
   instead of 48.7k tokens) and a one-turn step 40% cheaper once cached. Project settings › Workflow agents names the
   plugins and MCP servers agents keep (or `all`). The designer and the orchestrator start lean too; consoles you open
   yourself keep everything.
+- Each item shows a **report** of its run: every step's rounds with how long each took and what it cost, and the
+  run's time split into agents, checks and git, and waiting for you. **Report** above the items does it for the whole
+  project: each workflow's runs, how many finished or stopped, their typical time and cost (the median of finished
+  runs), how many had an agent redo its step, and the steps that cost and take the most.
 
 ### Packs
 

@@ -18,6 +18,9 @@ struct WorkflowMachine {
         guard let node = workflow.node(record.node), run.status == .running || run.status == .waiting,
               run.node(node.id).status == .running else { return [] }
         var state = run.node(node.id)
+        var record = record
+        if record.startedAt == nil { record.startedAt = state.startedAt }
+        if record.spent == nil { record.spent = state.spent }
         state.status = .done
         state.verdict = record.verdict
         run.nodes[node.id] = state
@@ -29,6 +32,7 @@ struct WorkflowMachine {
     /// A person answered a waiting run. Then the next open question is asked, if there is one.
     func answer(_ answer: HumanAnswer, note: String?, in run: inout RunState) -> [RunEffect] {
         guard run.status == .waiting, let wait = run.waiting else { return [] }
+        if let since = wait.since { run.waited = (run.waited ?? 0) + max(0, Date().timeIntervalSince(since)) }
         run.status = .running
         run.waiting = nil
         let trimmedNote = note?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -78,7 +82,7 @@ struct WorkflowMachine {
         run.log("Waiting for you: \(reason)", node: node)
         if run.status == .waiting, let current = run.waiting, current.node != node { return [] }
         run.status = .waiting
-        run.waiting = WaitReason(node: node, message: reason, isGate: false, detail: detail)
+        run.waiting = WaitReason(node: node, message: reason, isGate: false, detail: detail, since: Date())
         return [.waitForPerson(node: node)]
     }
 
@@ -100,13 +104,13 @@ struct WorkflowMachine {
         if let (id, state) = nodes.first(where: { $0.value.status == .stopped }) {
             let message = state.stopReason ?? "\(workflow.node(id).map(title) ?? id) stopped"
             run.status = .waiting
-            run.waiting = WaitReason(node: id, message: message, isGate: false, detail: state.stopDetail)
+            run.waiting = WaitReason(node: id, message: message, isGate: false, detail: state.stopDetail, since: Date())
             return [.waitForPerson(node: id)]
         }
         if let (id, state) = nodes.first(where: { $0.value.status == .running && workflow.node($0.key)?.kind == .human }),
            let node = workflow.node(id) {
             run.status = .waiting
-            run.waiting = WaitReason(node: id, message: node.ask ?? "\(title(node)): waiting for you", isGate: true, detail: state.feedback)
+            run.waiting = WaitReason(node: id, message: node.ask ?? "\(title(node)): waiting for you", isGate: true, detail: state.feedback, since: Date())
             return [.waitForPerson(node: id)]
         }
         return []
@@ -175,6 +179,7 @@ struct WorkflowMachine {
         state.stopReason = nil
         state.stopDetail = nil
         state.apiRetries = nil
+        state.spent = nil
         run.nodes[nodeID] = state
 
         switch node.kind {
@@ -193,7 +198,7 @@ struct WorkflowMachine {
             // Reached by a parallel branch while the run waits for another answer: asked after that one.
             guard run.status != .waiting else { return [] }
             run.status = .waiting
-            run.waiting = WaitReason(node: nodeID, message: node.ask ?? "\(title(node)): waiting for you", isGate: true, detail: feedback)
+            run.waiting = WaitReason(node: nodeID, message: node.ask ?? "\(title(node)): waiting for you", isGate: true, detail: feedback, since: Date())
             return [.waitForPerson(node: nodeID)]
         case .end:
             state.status = .done
