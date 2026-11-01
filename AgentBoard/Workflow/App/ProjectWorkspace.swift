@@ -151,11 +151,12 @@ final class ProjectWorkspace: ObservableObject {
     // MARK: Changes
 
     @discardableResult
-    func addItem(kind: ItemKind, title: String, body: String = "", priority: ItemPriority = .medium,
+    func addItem(kind: ItemKind, title: String, body: String = "", priority: ItemPriority = .medium, size: ItemSize? = nil,
                  components: [String] = [], parent: String? = nil) throws -> WorkItem {
         var item = WorkItem(id: ProjectFiles.newItemID(title: title, existing: Set(items.map(\.id))), kind: kind, title: title)
         item.body = body
         item.priority = priority
+        item.size = size
         item.components = components
         item.parent = parent
         try files.save(item)
@@ -251,7 +252,7 @@ final class ProjectWorkspace: ObservableObject {
         let title = WorkItem.title(from: idea)
         let item = try addItem(kind: .idea, title: title.isEmpty ? merged.name : title, body: idea)
         let backlog = try proposal.backlog.map { entry in
-            try addItem(kind: entry.kind, title: entry.title, body: entry.body, priority: entry.priority,
+            try addItem(kind: entry.kind, title: entry.title, body: entry.body, priority: entry.priority, size: entry.size,
                         components: entry.components, parent: item.id)
         }
         let dependencies = Backlog.dependencies(of: proposal.backlog, ids: backlog.map(\.id), existing: [])

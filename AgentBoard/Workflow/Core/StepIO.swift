@@ -10,6 +10,8 @@ enum VerdictParser {
         var items: [ProposedItem]
         /// The components the item changes, when the step was asked for them.
         var components: [String] = []
+        /// How big the item is, when the step was asked.
+        var size: ItemSize?
     }
 
     /// The last JSON object in the message that has a `verdict`, fenced or not, with prose around it.
@@ -25,7 +27,8 @@ enum VerdictParser {
                           findings: (object["findings"] as? [[String: Any]] ?? []).map(finding),
                           artifacts: (object["artifacts"] as? [Any] ?? []).compactMap { $0 as? String },
                           items: (object["items"] as? [[String: Any]] ?? []).compactMap(item),
-                          components: (object["components"] as? [Any] ?? []).compactMap { $0 as? String })
+                          components: (object["components"] as? [Any] ?? []).compactMap { $0 as? String },
+                          size: (object["size"] as? String).flatMap { ItemSize(rawValue: $0.lowercased()) })
         }
         return nil
     }
@@ -77,7 +80,7 @@ enum VerdictParser {
             return (entry as? NSNumber)?.stringValue
         }
         return ProposedItem(kind: kind, title: title, body: object["body"] as? String ?? "", priority: priority, components: components,
-                            dependsOn: dependsOn)
+                            dependsOn: dependsOn, size: (object["size"] as? String).flatMap { ItemSize(rawValue: $0.lowercased()) })
     }
 }
 
@@ -88,10 +91,16 @@ enum StepSkip {
     /// skips everything.
     static func record(for node: WorkflowNode, round: Int, item: WorkItem, role: AgentRole?,
                        project: ProjectConfig) -> StepRecord? {
-        guard node.kind == .agent, let component = node.component else { return nil }
+        guard node.kind == .agent else { return nil }
+        let verdict = node.verdicts(role: role).first { EdgeCondition.successVerdicts.contains($0) } ?? "pass"
+        // A step for other sizes: a small item needs no spec or approver.
+        if let size = item.size, let sizes = node.sizes, !sizes.contains(size) {
+            return StepRecord(node: node.id, round: round, verdict: verdict,
+                              summary: "Skipped: this step is for \(sizes.map(\.rawValue).joined(separator: " and ")) items, and this one is \(size.rawValue)")
+        }
+        guard let component = node.component else { return nil }
         let touched = item.components.filter { project.component($0) != nil }
         guard !touched.isEmpty, !touched.contains(component) else { return nil }
-        let verdict = node.verdicts(role: role).first { EdgeCondition.successVerdicts.contains($0) } ?? "pass"
         return StepRecord(node: node.id, round: round, verdict: verdict,
                           summary: "Skipped: this \(item.kind.rawValue) only touches \(touched.joined(separator: ", "))")
     }
@@ -187,10 +196,17 @@ enum StepPrompt {
         if context.role?.name == "planner" { example += ", \"items\": []" }
         let asksForComponents = needsComponents(context)
         if asksForComponents { example += ", \"components\": [\"component ids\"]" }
+        let asksForSize = context.item.size == nil
+        if asksForSize { example += ", \"size\": \"small|medium|large\"" }
         lines.append(example + "}")
         lines.append("```")
         lines.append("")
         lines.append("Use exactly one verdict: \(verdicts.map { "`\($0)`" }.joined(separator: ", ")). Leave findings empty when there are none.")
+        if asksForSize {
+            lines.append("This \(context.item.kind.rawValue) has no size yet. Set `size`: `small` for a few lines in one place, `medium` for "
+                         + "a normal feature or fix, `large` when it touches several parts or needs design. Later steps that aren't needed "
+                         + "for its size are skipped, so when unsure, choose the larger.")
+        }
         if asksForComponents {
             lines.append("This \(context.item.kind.rawValue) doesn't say which components it changes yet. Set `components` to the ids of "
                          + "every component it will change (\(context.project.components.map { "`\($0.id)`" }.joined(separator: ", "))); "

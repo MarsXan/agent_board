@@ -6,22 +6,23 @@ enum BuiltInWorkflows {
         ("feature", #"""
         # A spec, a build, then the checks and four reviews in parallel, then an approver. Changes and failing
         # checks go back to the builder at most twice; after that, or when the approver escalates, the run waits
-        # for you. The merge brings in the latest main first; conflicts go to the merge resolver.
+        # for you. The merge brings in the latest main first; conflicts go to the merge resolver. A small feature
+        # skips the spec, the security, UX and UI reviews and the approver; a medium one skips the approver.
         id: feature
         name: Feature
         description: Spec writer, builder, then checks with security, UX, UI and code reviews in parallel, then an approver.
         for: [feature]
         start: spec
         nodes:
-          spec: { kind: agent, role: spec-writer }
+          spec: { kind: agent, role: spec-writer, sizes: [medium, large] }
           build: { kind: agent, role: builder, session: resume }
           checks: { kind: check, title: "Tests, lint and build" }
-          security: { kind: agent, role: security-reviewer }
-          ux: { kind: agent, role: ux-reviewer }
-          ui: { kind: agent, role: ui-reviewer, title: UI design }
+          security: { kind: agent, role: security-reviewer, sizes: [medium, large] }
+          ux: { kind: agent, role: ux-reviewer, sizes: [medium, large] }
+          ui: { kind: agent, role: ui-reviewer, title: UI design, sizes: [medium, large] }
           code: { kind: agent, role: code-reviewer }
           reviews: { kind: join, title: Wait for the checks and reviews, wait: all }
-          approver: { kind: agent, role: approver }
+          approver: { kind: agent, role: approver, sizes: [large] }
           merge: { kind: git, title: Merge to main, action: merge }
           resolve: { kind: agent, role: merge-resolver, title: Resolve conflicts with main }
           needs-human: { kind: human, title: Needs you, ask: "The approver escalated, or the change still has review findings or failing checks after two rounds, or it can't merge cleanly. Approve to merge, send it back with a note, or reject it." }
@@ -47,7 +48,8 @@ enum BuiltInWorkflows {
         """#),
 
         ("bug", #"""
-        # Triage, a failing test, a fix that loops on failing checks, two reviews, then an approver.
+        # Triage, a failing test, a fix that loops on failing checks, two reviews, then an approver. A small bug
+        # skips the regression review and the approver; a medium one skips the approver.
         id: bug
         name: Bug
         description: Triage, reproduce with a failing test, fix, checks, code and regression reviews, approver.
@@ -60,9 +62,9 @@ enum BuiltInWorkflows {
           fix: { kind: agent, role: fixer, session: resume }
           checks: { kind: check, title: "Tests, lint and build" }
           code: { kind: agent, role: code-reviewer }
-          regression: { kind: agent, role: regression-reviewer }
+          regression: { kind: agent, role: regression-reviewer, sizes: [medium, large] }
           reviews: { kind: join, title: Wait for both reviews, wait: all }
-          approver: { kind: agent, role: approver }
+          approver: { kind: agent, role: approver, sizes: [large] }
           merge: { kind: git, title: Merge to main, action: merge }
           resolve: { kind: agent, role: merge-resolver, title: Resolve conflicts with main }
           needs-human: { kind: human, title: Needs you, ask: "The fix needs your decision. Approve to merge, send it back with a note, or reject it." }
@@ -157,14 +159,14 @@ enum BuiltInWorkflows {
         """#),
 
         ("chore", #"""
-        # Small, well-understood work: plan, build, checks, one code review.
+        # Small, well-understood work: plan, build, checks, one code review. A small chore skips the plan.
         id: chore
         name: Chore
         description: Plan, build, checks and a code review, for refactors and maintenance.
         for: [chore]
         start: plan
         nodes:
-          plan: { kind: agent, role: planner, title: Plan }
+          plan: { kind: agent, role: planner, title: Plan, sizes: [medium, large] }
           build: { kind: agent, role: builder, session: resume }
           checks: { kind: check, title: "Tests, lint and build" }
           code: { kind: agent, role: code-reviewer }

@@ -132,6 +132,7 @@ enum WorkflowCodec {
             item.workflow = value.text("workflow")
             item.parallel = value.integer("parallel")
             item.outcome = value.text("outcome").flatMap(EndOutcome.init(rawValue:)) ?? .done
+            item.sizes = value.list("sizes").map { $0.compactMap(ItemSize.init(rawValue:)) }
             if let at = value.value("at")?.sequence, at.count == 2 {
                 item.x = at[at.startIndex].string.flatMap(Double.init)
                 item.y = at[at.index(after: at.startIndex)].string.flatMap(Double.init)
@@ -233,6 +234,7 @@ enum WorkflowCodec {
         add("workflow", node.workflow)
         if let parallel = node.parallel { pairs.append(("parallel", String(parallel))) }
         if node.kind == .end, node.outcome != .done { pairs.append(("outcome", node.outcome.rawValue)) }
+        if let sizes = node.sizes { pairs.append(("sizes", YAML.list(sizes.map(\.rawValue)))) }
         if let x = node.x, let y = node.y { pairs.append(("at", "[\(YAML.number(x)), \(YAML.number(y))]")) }
 
         let prompt = node.prompt.flatMap { $0.isEmpty ? nil : $0 }
@@ -271,6 +273,7 @@ enum ItemCodec {
         }
         var item = WorkItem(id: id, kind: kind, title: node.text("title") ?? id)
         item.priority = node.text("priority").flatMap(ItemPriority.init(rawValue:)) ?? .medium
+        item.size = node.text("size").flatMap(ItemSize.init(rawValue:))
         item.components = node.list("components") ?? []
         item.workflow = node.text("workflow")
         item.parent = node.text("parent")
@@ -285,6 +288,7 @@ enum ItemCodec {
         out.field("kind", item.kind.rawValue)
         out.field("title", item.title)
         out.field("priority", item.priority.rawValue)
+        out.field("size", item.size?.rawValue)
         out.list("components", item.components)
         out.field("workflow", item.workflow)
         out.field("parent", item.parent)

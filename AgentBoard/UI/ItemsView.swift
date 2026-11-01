@@ -221,6 +221,7 @@ struct ItemCard: View {
                 Image(systemName: item.kind.symbol).font(.system(size: 11))
                 Text(item.kind.title).font(.system(size: 10, weight: .semibold))
                 Spacer()
+                if let size = item.size { Badge(text: size.rawValue) }
                 if item.priority == .high || item.priority == .urgent {
                     Badge(text: item.priority.rawValue, color: item.priority == .urgent ? .red : Color(nsColor: Theme.needsYou))
                 }
@@ -310,6 +311,7 @@ struct ItemDetailView: View {
             HStack {
                 Label(item.kind.title, systemImage: item.kind.symbol).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
                 Badge(text: item.priority.rawValue)
+                if let size = item.size { Badge(text: size.rawValue) }
                 if let run { Badge(text: run.hold != nil && !run.status.isFinished ? "paused" : run.status.rawValue, color: run.tint) }
                 if let run, let spent = run.spent, spent > 0 {
                     Text(spendingText(run, spent)).font(.system(size: 10)).foregroundStyle(.secondary)
@@ -606,6 +608,7 @@ struct NewItemSheet: View {
     @State private var title = ""
     @State private var details = ""
     @State private var priority = ItemPriority.medium
+    @State private var size: ItemSize?
     @State private var components: Set<String> = []
     @State private var startNow = true
 
@@ -638,6 +641,12 @@ struct NewItemSheet: View {
                     ForEach(ItemPriority.allCases) { Text($0.rawValue.capitalized).tag($0) }
                 }
                 .frame(width: 200)
+                Picker("Size", selection: $size) {
+                    Text("Decided by its first step").tag(ItemSize?.none)
+                    ForEach(ItemSize.allCases) { Text($0.title).tag(ItemSize?.some($0)) }
+                }
+                .frame(width: 260)
+                .help("Small items skip the spec, most reviews and the approver, and run at medium effort")
                 Spacer()
                 Text(workspace.workflows.first { $0.forKinds.contains(kind) }.map { "Runs the \($0.name) workflow" } ?? "No workflow handles \(kind.rawValue) items yet")
                     .font(.system(size: 11))
@@ -682,7 +691,7 @@ struct NewItemSheet: View {
         do {
             let item = try workspace.addItem(kind: kind, title: title.trimmingCharacters(in: .whitespaces),
                                              body: details.trimmingCharacters(in: .whitespacesAndNewlines),
-                                             priority: priority, components: Array(components).sorted())
+                                             priority: priority, size: size, components: Array(components).sorted())
             created(item.id)
             if startNow { board.startRun(item) }
             dismiss()

@@ -213,6 +213,11 @@ made) and `end`.
   It writes the step's task to a file, with the item, earlier steps, feedback to address and the verdict to end with.
   The console gets one line: "Read your task in … and do it". Delivery is confirmed through Claude's hooks and retried.
   The verdict JSON comes from the Stop hook, and a step that forgets it gets one reminder.
+- Items have a size: small, medium or large. A step can run for some sizes only (`sizes: [medium, large]`) and passes
+  at once for the others, so a small feature runs just the builder, the checks and the code review, a medium one adds
+  the spec and the security, UX and UI reviews, and a large one adds the approver. Small items also run at medium
+  effort at most, unless a step sets its own. You can pick the size for a new item; the planner and the designer size
+  backlog items; an item without one gets it from its first step, and until then every step runs.
 - A step that works on one component passes at once, without a console, when the item lists the components it touches
   and that one isn't among them. That keeps per-component builders and scoped reviewers fast. An item that names no
   components gets them from its first agent step, which is asked which components the change touches.

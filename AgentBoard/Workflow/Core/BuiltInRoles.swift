@@ -110,13 +110,14 @@ enum BuiltInRoles {
 
             "items": [{"kind": "feature", "title": "Ranked queue", "priority": "high",
                        "components": ["backend"], "body": "What and why, then acceptance criteria as a list",
-                       "dependsOn": ["Player accounts"]}]
+                       "size": "medium", "dependsOn": ["Player accounts"]}]
 
         Order the items so foundations come first. Each item fits one pull request, about a day of work, and
         `kind` is feature, chore or spike. Items are built several at a time, each on its own branch, so in
         `dependsOn` name the earlier items (by title) that must be merged before an item can start, and leave
         it empty when an item can be built alongside the others. Keep chains short: independent items finish
-        sooner.
+        sooner. `size` decides how much process an item gets: `small` (a few lines in one place) skips the spec
+        and most reviews, `medium` is a normal feature, `large` touches several parts or needs design.
 
         For a smaller change, write a short plan (steps, files, risks) in your summary and return no items.
         """#),

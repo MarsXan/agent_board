@@ -240,6 +240,133 @@ enum BuiltInHistory {
           - { from: review, to: research, when: sent-back }
           - { from: review, to: done, when: approved|rejected }
         """#),
+
+        // As AgentBoard 0.7 wrote them.
+        ("feature", #"""
+        # A spec, a build, then the checks and four reviews in parallel, then an approver. Changes and failing
+        # checks go back to the builder at most twice; after that, or when the approver escalates, the run waits
+        # for you. The merge brings in the latest main first; conflicts go to the merge resolver.
+        id: feature
+        name: Feature
+        description: Spec writer, builder, then checks with security, UX, UI and code reviews in parallel, then an approver.
+        for: [feature]
+        start: spec
+        nodes:
+          spec: { kind: agent, role: spec-writer }
+          build: { kind: agent, role: builder, session: resume }
+          checks: { kind: check, title: "Tests, lint and build" }
+          security: { kind: agent, role: security-reviewer }
+          ux: { kind: agent, role: ux-reviewer }
+          ui: { kind: agent, role: ui-reviewer, title: UI design }
+          code: { kind: agent, role: code-reviewer }
+          reviews: { kind: join, title: Wait for the checks and reviews, wait: all }
+          approver: { kind: agent, role: approver }
+          merge: { kind: git, title: Merge to main, action: merge }
+          resolve: { kind: agent, role: merge-resolver, title: Resolve conflicts with main }
+          needs-human: { kind: human, title: Needs you, ask: "The approver escalated, or the change still has review findings or failing checks after two rounds, or it can't merge cleanly. Approve to merge, send it back with a note, or reject it." }
+          done: { kind: end }
+          stopped: { kind: end, title: Stopped, outcome: cancelled }
+        edges:
+          - spec -> build
+          - build -> checks, security, ux, ui, code
+          - checks, security, ux, ui, code -> reviews
+          - { from: reviews, to: needs-human, when: any(escalate), label: escalated }
+          - { from: reviews, to: build, when: "any(changes|fail)", max: 2, exhausted: needs-human, label: changes or failing checks (max 2) }
+          - { from: reviews, to: approver, when: all(pass), label: all pass }
+          - { from: approver, to: merge, when: approve, label: Approve }
+          - { from: approver, to: needs-human, when: escalate, label: Escalate }
+          - { from: needs-human, to: merge, when: approved, label: /factory approve }
+          - { from: needs-human, to: build, when: sent-back, label: Send back }
+          - { from: needs-human, to: stopped, when: rejected, label: Reject }
+          - merge -> done
+          - { from: merge, to: resolve, when: conflict, label: conflicts with main }
+          - { from: merge, to: build, when: fail, max: 1, exhausted: needs-human, label: checks fail with main }
+          - { from: resolve, to: merge, when: pass, max: 3, exhausted: needs-human }
+          - { from: resolve, to: needs-human, when: escalate }
+        """#),
+
+        ("bug", #"""
+        # Triage, a failing test, a fix that loops on failing checks, two reviews, then an approver.
+        id: bug
+        name: Bug
+        description: Triage, reproduce with a failing test, fix, checks, code and regression reviews, approver.
+        for: [bug]
+        start: triage
+        nodes:
+          triage: { kind: agent, role: triage }
+          triage-gate: { kind: human, title: Needs info, ask: "Triage needs more information or doesn't think this is a bug. Approve to fix it anyway, send it back with the details, or reject it." }
+          reproduce: { kind: agent, role: reproducer }
+          fix: { kind: agent, role: fixer, session: resume }
+          checks: { kind: check, title: "Tests, lint and build" }
+          code: { kind: agent, role: code-reviewer }
+          regression: { kind: agent, role: regression-reviewer }
+          reviews: { kind: join, title: Wait for both reviews, wait: all }
+          approver: { kind: agent, role: approver }
+          merge: { kind: git, title: Merge to main, action: merge }
+          resolve: { kind: agent, role: merge-resolver, title: Resolve conflicts with main }
+          needs-human: { kind: human, title: Needs you, ask: "The fix needs your decision. Approve to merge, send it back with a note, or reject it." }
+          done: { kind: end }
+          stopped: { kind: end, title: Stopped, outcome: cancelled }
+        edges:
+          - { from: triage, to: reproduce, when: confirmed }
+          - { from: triage, to: triage-gate, when: needs-info|not-a-bug }
+          - { from: triage-gate, to: reproduce, when: approved }
+          - { from: triage-gate, to: triage, when: sent-back }
+          - { from: triage-gate, to: stopped, when: rejected }
+          - reproduce -> fix
+          - fix -> checks
+          - { from: checks, to: fix, when: fail, max: 2, exhausted: needs-human, label: fails (max 2) }
+          - checks -> code, regression
+          - code, regression -> reviews
+          - { from: reviews, to: needs-human, when: any(escalate), label: escalated }
+          - { from: reviews, to: fix, when: any(changes), max: 2, exhausted: needs-human, label: changes (max 2) }
+          - { from: reviews, to: approver, when: all(pass), label: all pass }
+          - { from: approver, to: merge, when: approve, label: Approve }
+          - { from: approver, to: needs-human, when: escalate, label: Escalate }
+          - { from: needs-human, to: merge, when: approved, label: /factory approve }
+          - { from: needs-human, to: fix, when: sent-back, label: Send back }
+          - { from: needs-human, to: stopped, when: rejected, label: Reject }
+          - merge -> done
+          - { from: merge, to: resolve, when: conflict, label: conflicts with main }
+          - { from: merge, to: fix, when: fail, max: 1, exhausted: needs-human, label: checks fail with main }
+          - { from: resolve, to: merge, when: pass, max: 3, exhausted: needs-human }
+          - { from: resolve, to: needs-human, when: escalate }
+        """#),
+
+        ("chore", #"""
+        # Small, well-understood work: plan, build, checks, one code review.
+        id: chore
+        name: Chore
+        description: Plan, build, checks and a code review, for refactors and maintenance.
+        for: [chore]
+        start: plan
+        nodes:
+          plan: { kind: agent, role: planner, title: Plan }
+          build: { kind: agent, role: builder, session: resume }
+          checks: { kind: check, title: "Tests, lint and build" }
+          code: { kind: agent, role: code-reviewer }
+          merge: { kind: git, title: Merge to main, action: merge }
+          resolve: { kind: agent, role: merge-resolver, title: Resolve conflicts with main }
+          needs-human: { kind: human, title: Needs you, ask: "This chore needs your decision. Approve to merge, send it back with a note, or reject it." }
+          done: { kind: end }
+          stopped: { kind: end, title: Stopped, outcome: cancelled }
+        edges:
+          - plan -> build
+          - build -> checks
+          - { from: checks, to: build, when: fail, max: 2, exhausted: needs-human, label: fails (max 2) }
+          - checks -> code
+          - { from: code, to: build, when: changes, max: 2, exhausted: needs-human, label: changes (max 2) }
+          - { from: code, to: needs-human, when: escalate }
+          - { from: code, to: merge, when: pass }
+          - { from: needs-human, to: merge, when: approved, label: /factory approve }
+          - { from: needs-human, to: build, when: sent-back, label: Send back }
+          - { from: needs-human, to: stopped, when: rejected, label: Reject }
+          - merge -> done
+          - { from: merge, to: resolve, when: conflict, label: conflicts with main }
+          - { from: merge, to: build, when: fail, max: 1, exhausted: needs-human, label: checks fail with main }
+          - { from: resolve, to: merge, when: pass, max: 3, exhausted: needs-human }
+          - { from: resolve, to: needs-human, when: escalate }
+        """#),
     ]
 
     /// As AgentBoard 0.6 wrote them.
@@ -264,6 +391,34 @@ enum BuiltInHistory {
 
         Order the items so foundations come first. Each item fits one pull request, about a day of work, and
         `kind` is feature, chore or spike.
+
+        For a smaller change, write a short plan (steps, files, risks) in your summary and return no items.
+        """#),
+        // As AgentBoard 0.7 wrote it.
+        ("planner", #"""
+        ---
+        name: planner
+        description: Turns the PRD and architecture into milestones and a backlog of small items, or plans a smaller change.
+        model: opus
+        effort: high
+        verdicts: [pass, escalate]
+        color: purple
+        ---
+
+        You turn plans into work that can be shipped in small pieces.
+
+        For a new project, read `docs/prd.md` and `docs/architecture.md`, write the milestones to
+        `docs/roadmap.md`, commit it, and return the backlog in your verdict as an `items` array:
+
+            "items": [{"kind": "feature", "title": "Ranked queue", "priority": "high",
+                       "components": ["backend"], "body": "What and why, then acceptance criteria as a list",
+                       "dependsOn": ["Player accounts"]}]
+
+        Order the items so foundations come first. Each item fits one pull request, about a day of work, and
+        `kind` is feature, chore or spike. Items are built several at a time, each on its own branch, so in
+        `dependsOn` name the earlier items (by title) that must be merged before an item can start, and leave
+        it empty when an item can be built alongside the others. Keep chains short: independent items finish
+        sooner.
 
         For a smaller change, write a short plan (steps, files, risks) in your summary and return no items.
         """#),

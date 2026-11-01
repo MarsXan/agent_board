@@ -63,6 +63,7 @@ enum WorkflowDesigner {
             "component":{"type":"string"},"session":{"type":"string","enum":["fresh","resume"]},"prompt":{"type":"string"},
             "ask":{"type":"string"},"run":{"type":"array","items":{"type":"string"}},"action":{"type":"string","enum":[\(actions)]},
             "workflow":{"type":"string"},"parallel":{"type":"integer"},"wait":{"type":"string","enum":["all","any"]},
+            "sizes":{"type":"array","items":{"type":"string","enum":["small","medium","large"]}},
             "outcome":{"type":"string","enum":["done","cancelled"]}}}},
           "edges":{"type":"array","items":{"type":"object","required":["from","to"],"properties":{
             "from":{"type":"string"},"to":{"type":"string"},"when":{"type":"string"},"max":{"type":"integer"},
@@ -70,7 +71,7 @@ enum WorkflowDesigner {
         "backlog":{"type":"array","items":{"type":"object","required":["kind","title","body","priority","components"],"properties":{
           "kind":{"type":"string","enum":[\(kinds)]},"title":{"type":"string"},"body":{"type":"string"},
           "priority":{"type":"string","enum":["low","medium","high","urgent"]},"components":{"type":"array","items":{"type":"string"}},
-          "dependsOn":{"type":"array","items":{"type":"string"}}}}},
+          "dependsOn":{"type":"array","items":{"type":"string"}},"size":{"type":"string","enum":["small","medium","large"]}}}},
         "notes":{"type":"string"}}}
         """
     }
@@ -146,6 +147,9 @@ enum WorkflowDesigner {
         conflicts with the branch; the merge is left in progress). Send conflict to a merge-resolver agent step \
         that goes back to the merge (with a max), and fail back to the builder or fixer.
         - Backlog items run several at a time (the workflow node's `parallel`), each on its own branch.
+        - Items have a size: small, medium or large. An agent step with `sizes` runs only for those sizes and passes at \
+        once for others, so small items skip the spec, most reviewers and the approver. Small items also run at medium \
+        effort at most. Give every backlog item a size.
         - Success verdicts are pass, approve, approved and confirmed.
         - Roles have a kebab-case name, a description, a model, an effort, readOnly (true for reviewers and approvers), \
         verdicts, and a prompt: the role's system prompt with its expertise for this stack, the files it writes, and what \
@@ -260,7 +264,8 @@ enum WorkflowDesigner {
                                 body: entry["body"] as? String ?? "",
                                 priority: (entry["priority"] as? String).flatMap(ItemPriority.init(rawValue:)) ?? .medium,
                                 components: entry["components"] as? [String] ?? [],
-                                dependsOn: entry["dependsOn"] as? [String] ?? [])
+                                dependsOn: entry["dependsOn"] as? [String] ?? [],
+                                size: (entry["size"] as? String).flatMap(ItemSize.init(rawValue:)))
         }
         return DesignProposal(config: config, roles: roles.sorted { $0.name < $1.name }, workflows: workflows, backlog: backlog,
                               notes: object["notes"] as? String ?? "", repairs: repairs)
@@ -314,6 +319,7 @@ enum WorkflowDesigner {
             node.parallel = item["parallel"] as? Int
             node.wait = (item["wait"] as? String).flatMap(JoinMode.init(rawValue:)) ?? .all
             node.outcome = (item["outcome"] as? String).flatMap(EndOutcome.init(rawValue:)) ?? .done
+            node.sizes = (item["sizes"] as? [String]).map { $0.compactMap(ItemSize.init(rawValue:)) }.flatMap { $0.isEmpty ? nil : $0 }
             return node
         }
         let edges: [WorkflowEdge] = (entry["edges"] as? [[String: Any]] ?? []).compactMap { item in

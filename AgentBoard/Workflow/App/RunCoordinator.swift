@@ -209,6 +209,8 @@ final class RunCoordinator: ObservableObject {
         let role = workspace.role(node.role)
         let config = workspace.config
         let model = node.settings.model ?? role?.model ?? config.defaults.model
+        // Small items don't need deep thinking: at most medium effort, unless the step itself asks for more.
+        let effort = AgentSettings.effort(step: node.settings.effort, role: role?.effort, project: config.defaults.effort, size: item.size)
         var agentsJSON: String?
         if let role {
             var definition: [String: Any] = ["description": role.description.isEmpty ? role.title : role.description, "prompt": role.prompt]
@@ -223,7 +225,7 @@ final class RunCoordinator: ObservableObject {
             kind: .claude, sessionID: tile.sessionID,
             systemPrompt: StepPrompt.identity(stepTitle: stepTitle, item: item, workflow: workflow),
             permissionMode: node.settings.permission ?? role?.permission ?? config.defaults.permission,
-            model: model, effort: node.settings.effort ?? role?.effort ?? config.defaults.effort,
+            model: model, effort: effort,
             agentsJSON: agentsJSON, agentName: role?.name, pluginDirs: pluginDirs,
             pathAdditions: KnowledgePacks.binFolders(pluginDirs), addDirs: [folder(runID).path], account: tile.claudeConfigDir)
     }
@@ -384,6 +386,7 @@ final class RunCoordinator: ObservableObject {
         }
         if !parsed.items.isEmpty { addProposedItems(parsed.items, from: run) }
         if !parsed.components.isEmpty { setComponents(parsed.components, from: run, node: nodeID) }
+        if let size = parsed.size { setSize(size, from: run, node: nodeID) }
         let record = StepRecord(node: nodeID, round: run.node(nodeID).round, verdict: parsed.verdict, summary: parsed.summary,
                                 findings: parsed.findings, artifacts: parsed.artifacts, startedAt: run.node(nodeID).startedAt)
         mutate(runID) { run, machine in machine.finish(record, in: &run) }
@@ -429,6 +432,14 @@ final class RunCoordinator: ObservableObject {
     }
 
     /// Adds the backlog a step proposed (skipping items it already has), then records which items wait for which.
+    /// Saves the size a step gave the item, when it had none.
+    private func setSize(_ size: ItemSize, from run: RunState, node nodeID: String) {
+        guard var item = workspace.item(run.itemID), item.size == nil else { return }
+        item.size = size
+        guard Log.attempt("Couldn't save the size of \(item.id)", { try workspace.save(item) }) != nil else { return }
+        update(run.id) { $0.log("This \(item.kind.rawValue) is \(size.rawValue)", node: nodeID) }
+    }
+
     private func addProposedItems(_ proposed: [ProposedItem], from run: RunState) {
         let siblings = workspace.items.filter { $0.parent == run.itemID }
         var ids: [String] = []
@@ -437,7 +448,7 @@ final class RunCoordinator: ObservableObject {
             if let existing = siblings.first(where: { $0.title == item.title }) {
                 ids.append(existing.id)
             } else if let added = Log.attempt("Couldn't add the backlog item \(item.title)", {
-                try workspace.addItem(kind: item.kind, title: item.title, body: item.body, priority: item.priority,
+                try workspace.addItem(kind: item.kind, title: item.title, body: item.body, priority: item.priority, size: item.size,
                                       components: item.components, parent: run.itemID)
             }) {
                 ids.append(added.id)

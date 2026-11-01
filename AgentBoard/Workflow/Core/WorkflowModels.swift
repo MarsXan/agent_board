@@ -25,6 +25,19 @@ enum ItemPriority: String, CaseIterable, Codable, Identifiable {
     var id: String { rawValue }
 }
 
+/// How big an item is, which decides the steps it needs: a workflow step can run only for some sizes.
+enum ItemSize: String, CaseIterable, Codable, Identifiable {
+    /// A few lines in one place.
+    case small
+    /// A normal feature or fix.
+    case medium
+    /// Touches several parts, or needs design.
+    case large
+
+    var id: String { rawValue }
+    var title: String { rawValue.capitalized }
+}
+
 /// A named command or path, kept in file order.
 struct NamedValue: Equatable, Codable, Identifiable {
     var name: String
@@ -41,6 +54,16 @@ struct AgentSettings: Equatable, Codable {
     static let models = ["fable", "opus", "sonnet", "haiku"]
     static let efforts = ["low", "medium", "high", "xhigh", "max"]
     static let permissions = ["manual", "acceptEdits", "auto", "plan", "dontAsk", "bypassPermissions"]
+
+    /// The effort a step runs at: its own, else its agent's, else the project's. A small item runs at medium at
+    /// most, unless the step itself sets its effort.
+    static func effort(step: String?, role: String?, project: String?, size: ItemSize?) -> String? {
+        if let step { return step }
+        let inherited = role ?? project
+        guard size == .small, let inherited, let level = efforts.firstIndex(of: inherited),
+              let medium = efforts.firstIndex(of: "medium"), level > medium else { return inherited }
+        return "medium"
+    }
 }
 
 /// One part of the product: an app, a backend, a dashboard, infrastructure.
@@ -187,6 +210,9 @@ struct WorkflowNode: Equatable, Codable, Identifiable {
     var parallel: Int?
     // end
     var outcome: EndOutcome = .done
+    /// The item sizes this step runs for; for other sizes it passes at once. Nil runs for every size, and for
+    /// items whose size isn't known yet.
+    var sizes: [ItemSize]?
     // editor layout
     var x: Double?
     var y: Double?
@@ -248,6 +274,8 @@ struct WorkItem: Equatable, Codable, Identifiable {
     var kind: ItemKind
     var title: String
     var priority: ItemPriority = .medium
+    /// Nil until someone says: the person, the planner, or the item's first step.
+    var size: ItemSize?
     var components: [String] = []
     var workflow: String?
     /// The item whose run created this one (an idea's backlog).

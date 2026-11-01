@@ -48,6 +48,7 @@ struct ProposedItem: Codable, Equatable {
     var components: [String]
     /// Earlier items this one needs merged first: their titles, or their 1-based numbers in the list.
     var dependsOn: [String] = []
+    var size: ItemSize?
 }
 
 /// What one step produced.

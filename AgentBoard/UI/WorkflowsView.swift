@@ -637,6 +637,7 @@ struct WorkflowNodeCard: View {
             let effort = node.settings.effort ?? role?.effort ?? config.defaults.effort ?? "default"
             var parts = [model, effort]
             if node.session == .resume { parts.append("resumes") }
+            if let sizes = node.sizes { parts.append(sizes.map(\.rawValue).joined(separator: "/") + " only") }
             if role == nil { parts = [node.role.map { "no agent \"\($0)\"" } ?? "pick an agent"] }
             return parts.joined(separator: " · ")
         case .join: return node.wait == .all ? "waits for all" : "waits for the first"
@@ -845,6 +846,23 @@ struct WorkflowInspector: View {
                     Text("Resume its session").tag(SessionMode.resume)
                 }
                 componentPicker(node)
+                field("Runs for") {
+                    HStack(spacing: 10) {
+                        ForEach(ItemSize.allCases) { size in
+                            Toggle(size.title, isOn: Binding(get: { editor.workflow?.node(node.id)?.sizes?.contains(size) ?? true }, set: { on in
+                                update(node.id) { node in
+                                    var sizes = Set(node.sizes ?? ItemSize.allCases)
+                                    if on { sizes.insert(size) } else { sizes.remove(size) }
+                                    let ordered = ItemSize.allCases.filter(sizes.contains)
+                                    node.sizes = ordered.count == ItemSize.allCases.count || ordered.isEmpty ? nil : ordered
+                                }
+                            }))
+                            .toggleStyle(.checkbox)
+                        }
+                    }
+                    Text("For other sizes the step passes at once. Items with no size yet run every step.")
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                }
                 Stepper("Timeout: \(node.timeout.map { "\($0) min" } ?? "90 min (default)")",
                         value: Binding(get: { editor.workflow?.node(node.id)?.timeout ?? 90 }, set: { value in update(node.id) { $0.timeout = value == 90 ? nil : value } }),
                         in: 5...600, step: 5)
