@@ -47,6 +47,8 @@ final class WorkflowEngineTests: XCTestCase {
                 let (answer, note) = answers.removeFirst()
                 trace.append("answer:\(answer.rawValue)")
                 pending += machine.answer(answer, note: note, in: &run)
+            case .approvedByAutopilot(let node):
+                trace.append("autopilot:\(node)")
             case .finished(let status):
                 trace.append("finished:\(status.rawValue)")
             }

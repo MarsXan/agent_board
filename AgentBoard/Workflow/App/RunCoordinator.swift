@@ -156,6 +156,9 @@ final class RunCoordinator: ObservableObject {
         case "session_end", "exited":
             guard let run = run(runID), run.node(nodeID).status == .running, run.node(nodeID).tileID == tile.id else { return }
             let name = title(of: nodeID, in: run)
+            if restartOnce(runID, nodeID, tile: tile, why: "\(name)'s console exited",
+                           message: StepPrompt.resume(taskFile: taskFile(runID, nodeID, round: run.node(nodeID).round).path,
+                                                      because: "Your console exited, and AgentBoard started it again")) { return }
             mutate(runID) { run, machine in machine.stop(at: nodeID, reason: "\(name)'s console exited", in: &run) }
         default:
             break
@@ -181,6 +184,15 @@ final class RunCoordinator: ObservableObject {
                 guard let tileID = state.tileID else { continue }
                 guard let tile = board?.tile(id: tileID) else {
                     let name = title(of: nodeID, in: run)
+                    if (state.restarts ?? 0) < 1, run.hold == nil {
+                        update(run.id) {
+                            $0.nodes[nodeID]?.restarts = (state.restarts ?? 0) + 1
+                            $0.nodes[nodeID]?.tileID = nil
+                            $0.log("\(name)'s console was gone; starting the step again in a new one", node: nodeID)
+                        }
+                        startAgent(run.id, nodeID)
+                        continue
+                    }
                     mutate(run.id) { run, machine in machine.stop(at: nodeID, reason: "\(name)'s console is gone", in: &run) }
                     continue
                 }
@@ -252,7 +264,7 @@ final class RunCoordinator: ObservableObject {
             return
         }
         var run = runs[index]
-        let effects = change(&run, WorkflowMachine(workflow: workflow, roles: workspace.roles))
+        let effects = change(&run, WorkflowMachine(workflow: workflow, roles: workspace.roles, autopilot: workspace.config.autopilot))
         run.updatedAt = Date()
         runs[index] = run
         save(run)
@@ -276,6 +288,7 @@ final class RunCoordinator: ObservableObject {
             case .runGit(let node, let action): runGit(runID, node, action)
             case .startChildren(let node): startChildren(runID, node)
             case .waitForPerson(let node): waiting(runID, node)
+            case .approvedByAutopilot(let node): approvedByAutopilot(runID, node)
             case .finished(let status): finished(runID, status)
             }
         }
@@ -425,7 +438,10 @@ final class RunCoordinator: ObservableObject {
                     } else {
                         self.unconfirmed[tile.id] = nil
                         if let runID = tile.runID, let nodeID = tile.nodeID, let run = self.run(runID), run.node(nodeID).status == .running {
-                            self.stop(runID, nodeID, "\(self.title(of: nodeID, in: run)) isn't taking messages; check its console")
+                            let name = self.title(of: nodeID, in: run)
+                            Log.warning("Run \(runID): \(name) didn't take its task after 3 tries; \(tile.screenDiagnosis())")
+                            if self.restartOnce(runID, nodeID, tile: tile, why: "\(name) wasn't taking messages", message: message) { return }
+                            self.stop(runID, nodeID, "\(name) isn't taking messages; check its console")
                         }
                     }
                 }
@@ -689,17 +705,20 @@ final class RunCoordinator: ObservableObject {
             hold(runID, SpendingHold(message: "\(stepTitle) hit Claude's usage limit; the run carries on after it resets, at \(formatter.string(from: until))",
                                      daily: false, until: until))
         case .transient:
+            // Outages can last a while and there's nothing a person could do sooner, so it keeps trying, further
+            // apart each time, for about an hour.
             let attempt = (run.node(nodeID).apiRetries ?? 0) + 1
-            guard attempt <= 3 else {
-                stop(runID, nodeID, "\(stepTitle) kept failing on Claude's side: \(message)")
+            guard attempt <= Self.apiRetryMinutes.count else {
+                stop(runID, nodeID, "\(stepTitle) kept failing on Claude's side for an hour: \(message)")
                 return
             }
+            let minutes = Self.apiRetryMinutes[attempt - 1]
             update(runID) {
                 $0.nodes[nodeID]?.apiRetries = attempt
-                $0.log("\(stepTitle) hit an API error (\(message)); trying again in \(attempt) minute\(attempt == 1 ? "" : "s")", node: nodeID)
+                $0.log("\(stepTitle) hit an API error (\(message)); trying again in \(minutes) minute\(minutes == 1 ? "" : "s")", node: nodeID)
             }
             let round = run.node(nodeID).round
-            DispatchQueue.main.asyncAfter(deadline: .now() + Double(attempt) * 60) { [weak self, weak tile] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(minutes) * 60) { [weak self, weak tile] in
                 guard let self, !self.isClosed, let tile, let run = self.run(runID), run.hold == nil,
                       run.node(nodeID).status == .running, run.node(nodeID).round == round else { return }
                 self.deliver(StepPrompt.resume(taskFile: self.taskFile(runID, nodeID, round: round).path,
@@ -708,6 +727,23 @@ final class RunCoordinator: ObservableObject {
         case .needsPerson:
             stop(runID, nodeID, "\(stepTitle) couldn't go on: \(message)")
         }
+    }
+
+    /// Minutes between tries after a passing API error (an overloaded or failing API).
+    private static let apiRetryMinutes = [1, 2, 5, 10, 20, 30]
+
+    /// Starts a step's console again, resuming its conversation, and sends it `message` once it's up: the first
+    /// time this round's console exits or stops taking messages. False when it already had its one restart.
+    private func restartOnce(_ runID: String, _ nodeID: String, tile: TileView, why: String, message: String) -> Bool {
+        guard let run = run(runID), run.hold == nil, (run.node(nodeID).restarts ?? 0) < 1 else { return false }
+        update(runID) {
+            $0.nodes[nodeID]?.restarts = (run.node(nodeID).restarts ?? 0) + 1
+            $0.log("\(why); starting its console again", node: nodeID)
+        }
+        Log.warning("Run \(runID): \(why); restarting the console once")
+        pendingMessages[tile.id] = message
+        tile.restart(newSession: false)
+        return true
     }
 
     /// What "continue" does for a held run, as a button title.
@@ -1133,6 +1169,23 @@ final class RunCoordinator: ObservableObject {
     private func waiting(_ runID: String, _ nodeID: String) {
         guard let run = run(runID), let wait = run.waiting, let item = workspace.item(run.itemID) else { return }
         board?.runNeedsYou(run: run, item: item, message: wait.message)
+    }
+
+    private func approvedByAutopilot(_ runID: String, _ nodeID: String) {
+        guard let run = run(runID), let item = workspace.item(run.itemID) else { return }
+        Log.info("Run \(runID): autopilot approved \(nodeID)")
+        board?.runApprovedByAutopilot(run: run, item: item, gate: title(of: nodeID, in: run))
+    }
+
+    /// Autopilot was switched on or off. On, the gates runs wait at that were reached with every step before them
+    /// passing approve now, as they would have on arrival.
+    func autopilotChanged() {
+        guard workspace.config.autopilot else { return }
+        for run in runs where run.status == .waiting {
+            guard let wait = run.waiting, wait.isGate, run.node(wait.node).smooth == true else { continue }
+            answer(run.id, .approved, note: "Approved by autopilot")
+            approvedByAutopilot(run.id, wait.node)
+        }
     }
 
     private func finished(_ runID: String, _ status: RunStatus) {

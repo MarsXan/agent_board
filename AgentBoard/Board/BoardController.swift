@@ -479,7 +479,12 @@ final class BoardController: NSObject, ObservableObject {
     func shutdown() {
         saveNow()
         spending.save()
-        for tile in tiles { tile.stop() }
+        let groups = tiles.flatMap { $0.stop() }
+        // The app is going away, so the kill stop() schedules wouldn't happen: give the consoles a moment to exit
+        // cleanly, then kill what's left, or Claude processes would live on without a window.
+        let deadline = Date().addingTimeInterval(1.5)
+        while Date() < deadline, groups.contains(where: { kill(-$0, 0) == 0 }) { usleep(100_000) }
+        for group in groups where kill(-group, 0) == 0 { kill(-group, SIGKILL) }
         HookBridge.shared.stop()
         Log.info("AgentBoard quit")
         Log.flush()

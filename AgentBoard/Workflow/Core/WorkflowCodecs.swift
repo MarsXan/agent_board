@@ -20,6 +20,7 @@ enum ProjectCodec {
         config.merge = node.text("merge").flatMap(MergePolicy.init(rawValue:)) ?? .auto
         config.main = node.text("main") ?? "main"
         config.concurrency = node.integer("concurrency") ?? 6
+        config.autopilot = ["true", "yes", "on"].contains(node.text("autopilot")?.lowercased() ?? "")
         config.humanReviewPaths = node.list("human-review-paths") ?? []
         config.packs = node.pairs("packs")
         config.agentPlugins = node.list("agent-plugins") ?? []
@@ -50,6 +51,7 @@ enum ProjectCodec {
         out.field("merge", config.merge.rawValue)
         out.field("main", config.main)
         out.field("concurrency", config.concurrency)
+        if config.autopilot { out.raw("autopilot: true") }
         out.list("human-review-paths", config.humanReviewPaths)
         if !config.packs.isEmpty {
             out.raw("packs:")

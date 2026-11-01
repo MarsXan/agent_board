@@ -98,8 +98,8 @@ gear menu shows it. Past **Hold runs at plan usage** (90% by default; 80%, 95% o
 step: steps already working finish, and the run carries on by itself once the limit resets. **Continue Anyway**, on
 the item, starts them now. A step that hits the limit mid-turn ("You've hit your limit · resets 5:30pm") holds its run
 until that time and then picks up where it was. Other API errors that end a turn are handled too: an overloaded or
-failing API is retried up to three times, a minute apart and then longer, and an expired login, a billing problem or
-a refused request stops the run with Claude's message.
+failing API is retried for about an hour (1, 2, 5, 10, 20 and 30 minutes apart), since there's nothing you could do
+sooner, and an expired login, a billing problem or a refused request stops the run with Claude's message.
 
 ## Workflows
 
@@ -233,11 +233,21 @@ made) and `end`.
   and that one isn't among them. That keeps per-component builders and scoped reviewers fast. An item that names no
   components gets them from its first agent step, which is asked which components the change touches.
 - Loops are bounded (`max`, then `exhausted`), and a verdict with no edge stops the run and asks you.
-- A step that stops (it times out, ends without a verdict after the reminder, or its console exits) waits for you, and
-  a wait step it feeds waits too: parallel reviews never go on without one of them. **Continue** counts it as
-  passed, **Retry Step** runs it again. When several things need you at once, you're asked one at a time.
+- **Autopilot** (the switch above the items, or `autopilot: true` in `project.yml`): a gate a run reaches after every
+  step before it passed approves itself, and you get a notification instead of a question. An escalation, a loop out
+  of rounds, failing checks or files that need your approval still ask you. Switching it on approves the gates runs
+  are already waiting at that it would have approved.
+- A console that exits mid-step, is gone after a relaunch, or doesn't take its task is started again once, resuming
+  its conversation, before anyone is asked. Stopping a console stops its Claude for sure: Claude ignores a hangup, and
+  a frozen one even a terminate, so whatever is left after 3 seconds is killed (and on quit, after 1.5 seconds; a
+  plain `kill` of AgentBoard quits it the same way).
+- A step that still stops (it times out, ends without a verdict after the reminder, or its console exits again) waits
+  for you, and a wait step it feeds waits too: parallel reviews never go on without one of them. **Continue** counts
+  it as passed, **Retry Step** runs it again. When several things need you at once, you're asked one at a time.
 - `merge` follows the project's policy. With `auto`, a repository with a GitHub remote gets a pull request through `gh`,
-  and any other repository gets a local merge, through a temporary worktree when your checkout isn't on `main`.
+  and any other repository gets a local merge. The merge is made in a temporary worktree and `main` then moves to it,
+  as a fast-forward where it's checked out: uncommitted changes in your checkout (AgentBoard's own included) don't
+  stop it, and only uncommitted work in files the merge changes makes it ask you, with those files named.
   Changes that touch a human-review path (payments, auth, migrations, infrastructure…) wait for you first.
 - Before it lands, the merge brings the latest `main` into the run's branch, so parallel runs never overwrite each
   other. When that changed the code (or nothing has checked these commits yet), it runs the checks of the components

@@ -71,6 +71,19 @@ struct ItemsView: View {
         designing = true
     }
 
+    private func setAutopilot(_ on: Bool) {
+        var config = workspace.config
+        config.autopilot = on
+        do {
+            try workspace.save(config)
+            runs.autopilotChanged()
+            board.showToast(on ? "Autopilot on: gates approve themselves when every step before them passed"
+                               : "Autopilot off: every gate asks you")
+        } catch {
+            board.showError("Couldn't save autopilot: \(error.localizedDescription)")
+        }
+    }
+
     private var header: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
@@ -81,6 +94,12 @@ struct ItemsView: View {
             TextField("Search", text: $query)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 200)
+            Toggle(isOn: Binding(get: { workspace.config.autopilot }, set: setAutopilot)) {
+                Label("Autopilot", systemImage: "airplane")
+            }
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .help("Gates approve themselves when every step before them passed. An escalation, a loop out of rounds, failing checks or files that need your approval still ask you.")
             Button {
                 reporting = true
             } label: {

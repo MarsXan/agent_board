@@ -14,6 +14,10 @@ struct AgentBoardApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var terminationSource: DispatchSourceSignal?
+    /// Set when a SIGTERM asked AgentBoard to quit: nobody is there to answer the confirmation.
+    private var quittingOnSignal = false
+
     func applicationWillFinishLaunching(_ notification: Notification) {
         // AppKit exceptions that reach the top would otherwise leave nothing behind to diagnose.
         NSSetUncaughtExceptionHandler { exception in
@@ -25,11 +29,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.appearance = NSAppearance(named: .darkAqua)
+        // A SIGTERM (kill, killall) would otherwise end AgentBoard on the spot and leave its consoles' Claude
+        // processes running unseen: quit properly instead, stopping them.
+        signal(SIGTERM, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        source.setEventHandler { [weak self] in
+            Log.info("Asked to quit (SIGTERM)")
+            self?.quittingOnSignal = true
+            NSApp.terminate(nil)
+        }
+        source.resume()
+        terminationSource = source
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let running = BoardController.shared.runningCount
-        guard running > 0 else { return .terminateNow }
+        guard running > 0, !quittingOnSignal else { return .terminateNow }
         let alert = NSAlert()
         alert.messageText = "Quit AgentBoard?"
         alert.informativeText = "\(running) console\(running == 1 ? " is" : "s are") running. They will be stopped, and their Claude sessions resume the next time you open AgentBoard."

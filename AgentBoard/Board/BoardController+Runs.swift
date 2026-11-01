@@ -69,6 +69,12 @@ extension BoardController {
         NSApp.requestUserAttention(.informationalRequest)
     }
 
+    /// Autopilot approved a gate: worth knowing, not worth interrupting for.
+    func runApprovedByAutopilot(run: RunState, item: WorkItem, gate: String) {
+        showToast("Autopilot approved \(gate) for \(item.title)")
+        if !NSApp.isActive { Notifier.shared.post(title: item.title, body: "Autopilot approved \(gate); the run carries on.", runID: run.id) }
+    }
+
     func runFinished(run: RunState, item: WorkItem) {
         var outcome: String
         switch run.status {

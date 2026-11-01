@@ -84,8 +84,12 @@ struct NodeRunState: Codable, Equatable {
     var stopDetail: String?
     /// Times this round was retried after a passing API error (an overloaded API).
     var apiRetries: Int?
+    /// Times this round's console was started again after it exited, went missing or stopped taking messages.
+    var restarts: Int?
     /// What the current round has cost so far.
     var spent: Double?
+    /// A gate reached with every verdict before it passing, so autopilot may approve it.
+    var smooth: Bool?
 }
 
 /// Why a run is waiting for a person.
@@ -197,5 +201,7 @@ enum RunEffect: Equatable {
     case runGit(node: String, action: GitAction)
     case startChildren(node: String)
     case waitForPerson(node: String)
+    /// Autopilot approved this gate; the person hears about it without being stopped.
+    case approvedByAutopilot(node: String)
     case finished(RunStatus)
 }

@@ -99,6 +99,9 @@ struct ProjectConfig: Equatable, Codable {
     var merge: MergePolicy = .auto
     var main = "main"
     var concurrency = 6
+    /// Gates a run reaches after every step before them passed approve themselves. Anything that went wrong (an
+    /// escalation, a loop out of rounds, failing checks, files that need your approval) still asks you.
+    var autopilot = false
     /// A merge touching any of these always waits for a person.
     var humanReviewPaths: [String] = []
     /// Knowledge packs: Claude Code plugin folders, loaded with --plugin-dir.

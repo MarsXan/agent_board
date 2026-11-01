@@ -201,6 +201,8 @@ final class WorkflowEditorModel: ObservableObject {
             case .waitForPerson(let node):
                 dry.pending.append((node, HumanAnswer.allCases.map(\.rawValue), true))
                 if let wait = dry.run.waiting, !wait.isGate { dry.trace.append("Stopped: \(wait.message)") }
+            case .approvedByAutopilot(let node):
+                dry.trace.append("Autopilot approved \(node)")
             case .finished(let status):
                 dry.trace.append("Finished: \(status.rawValue)")
             }

@@ -31,7 +31,7 @@ final class ItemSizeTests: XCTestCase {
                 pending += machine.finish(StepRecord(node: id, round: run.node(id).round, verdict: id == "triage" ? "confirmed" : "pass"), in: &run)
             case .waitForPerson:
                 pending += machine.answer(.approved, note: nil, in: &run)
-            case .finished:
+            case .approvedByAutopilot, .finished:
                 break
             }
         }

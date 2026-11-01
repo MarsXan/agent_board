@@ -5,11 +5,13 @@ import Foundation
 struct WorkflowMachine {
     let workflow: WorkflowDefinition
     var roles: [AgentRole] = []
+    /// Gates reached with every verdict before them passing approve themselves (`ProjectConfig.autopilot`).
+    var autopilot = false
 
     func start(_ run: inout RunState) -> [RunEffect] {
         run.status = .running
         run.log("Started \(workflow.name)")
-        return activate(workflow.start, from: nil, feedback: nil, in: &run)
+        return activate(workflow.start, from: nil, feedback: nil, smooth: true, in: &run)
     }
 
     /// A step ended. `record` holds its verdict, summary and findings.
@@ -128,6 +130,7 @@ struct WorkflowMachine {
                         detail: summary, in: &run)
         }
         let feedback = feedback(from: nodeID, arrivals: arrivals, in: run)
+        let smooth = arrivals.allSatisfy { EdgeCondition.successVerdicts.contains($0) }
         var effects: [RunEffect] = []
         for edge in firing {
             let key = "\(edge.from)->\(edge.to)#\(edge.when ?? "")"
@@ -135,7 +138,7 @@ struct WorkflowMachine {
             if let max = edge.max, count >= max {
                 if let exhausted = edge.exhausted {
                     run.log("\(edge.from) → \(edge.to) has run \(max) time\(max == 1 ? "" : "s"); going to \(exhausted)", node: edge.from)
-                    effects += activate(exhausted, from: nodeID, feedback: feedback, in: &run)
+                    effects += activate(exhausted, from: nodeID, feedback: feedback, smooth: false, in: &run)
                 } else {
                     effects += stop(at: nodeID, reason: "\(edge.from) → \(edge.to) has already run \(max) time\(max == 1 ? "" : "s")",
                                     detail: feedback, in: &run)
@@ -143,12 +146,15 @@ struct WorkflowMachine {
                 continue
             }
             run.edgeCounts[key] = count + 1
-            effects += activate(edge.to, from: nodeID, feedback: feedback, in: &run)
+            effects += activate(edge.to, from: nodeID, feedback: feedback, smooth: smooth, in: &run)
         }
         return effects
     }
 
-    private func activate(_ nodeID: String, from source: String?, feedback: String?, in run: inout RunState) -> [RunEffect] {
+    /// `smooth`: reached with every verdict before it passing (not after an escalation, a failure, changes asked
+    /// for, or a loop out of rounds), which lets autopilot approve a gate.
+    private func activate(_ nodeID: String, from source: String?, feedback: String?, smooth: Bool = false,
+                          in run: inout RunState) -> [RunEffect] {
         guard let node = workflow.node(nodeID) else {
             return stop(at: source ?? nodeID, reason: "The workflow names a step \"\(nodeID)\" that doesn't exist", in: &run)
         }
@@ -179,6 +185,7 @@ struct WorkflowMachine {
         state.stopReason = nil
         state.stopDetail = nil
         state.apiRetries = nil
+        state.restarts = nil
         state.spent = nil
         run.nodes[nodeID] = state
 
@@ -194,6 +201,12 @@ struct WorkflowMachine {
         case .workflow:
             return [.startChildren(node: nodeID)]
         case .human:
+            run.nodes[nodeID]?.smooth = smooth
+            if autopilot, smooth {
+                let record = StepRecord(node: nodeID, round: state.round, verdict: HumanAnswer.approved.rawValue,
+                                        summary: "Approved by autopilot")
+                return [.approvedByAutopilot(node: nodeID)] + finish(record, in: &run)
+            }
             run.log("Waiting for you at \(title(node))", node: nodeID)
             // Reached by a parallel branch while the run waits for another answer: asked after that one.
             guard run.status != .waiting else { return [] }

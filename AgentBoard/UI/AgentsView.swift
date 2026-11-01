@@ -383,6 +383,7 @@ struct ProjectSettingsSheet: View {
                 Button("Save") {
                     do {
                         try workspace.save(config)
+                        workspace.runs.autopilotChanged()
                         if try workspace.addMobileReleaseChecks() {
                             board.showToast("The release workflow now runs the mobile release check first")
                         }
@@ -411,6 +412,8 @@ struct ProjectSettingsSheet: View {
                 TextField("Main branch", text: $config.main).frame(width: 120)
             }
             Stepper("Consoles running at once: \(config.concurrency)", value: $config.concurrency, in: 1...24)
+            Toggle("Autopilot: gates approve themselves when every step before them passed", isOn: $config.autopilot)
+                .help("An escalation, a loop out of rounds, failing checks or files that need your approval still ask you.")
             VStack(alignment: .leading, spacing: 4) {
                 Text("Paths that always need your approval before a merge, one per line").font(.system(size: 11)).foregroundStyle(.secondary)
                 TextEditor(text: Binding(get: { config.humanReviewPaths.joined(separator: "\n") }, set: { value in

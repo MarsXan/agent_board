@@ -209,14 +209,32 @@ final class TileView: FlippedView {
         delegate?.tileActivityDidChange(self, previousStatus: previous)
     }
 
-    /// Hangs up the terminal's foreground job (the agent, or whatever the shell is running) and the shell
-    /// itself; a plain SIGTERM to the shell would leave the agent running.
-    func stop() {
-        guard let process = terminal.process, process.running else { return }
-        let foreground = tcgetpgrp(process.childfd)
-        if foreground > 0 { kill(-foreground, SIGHUP) }
-        kill(process.shellPid, SIGHUP)
+    /// Stops the console: the agent (or whatever the shell runs) and the shell. Claude ignores a hangup, and once
+    /// its terminal is gone it can sit through a terminate as well, living on unseen with its session and memory,
+    /// so the console's process groups get both, and a kill 3 seconds later if they're still there. Returns those
+    /// groups, for a caller that can't wait (quitting) to finish them off itself.
+    @discardableResult
+    func stop() -> [pid_t] {
+        guard let process = terminal.process, process.running else { return [] }
+        let shell = process.shellPid
+        // The shell leads its own session (forkpty), so its group holds the agent too; never AgentBoard's own.
+        let groups = Array(Set([getpgid(shell), tcgetpgrp(process.childfd)].filter { $0 > 1 && $0 != getpgrp() }))
+        for group in groups {
+            kill(-group, SIGHUP)
+            kill(-group, SIGTERM)
+        }
+        kill(shell, SIGHUP)
         terminal.terminate()
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 3) {
+            for group in groups where kill(-group, 0) == 0 { kill(-group, SIGKILL) }
+        }
+        return groups
+    }
+
+    /// The terminal's size and the last lines on its screen, for the log when a console misbehaves.
+    func screenDiagnosis(lines: Int = 15) -> String {
+        let text = terminal.visibleRowsText(0..<300).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.suffix(lines)
+        return "terminal \(Int(terminal.frame.width))×\(Int(terminal.frame.height)) pt, screen:\n" + text.joined(separator: "\n")
     }
 
     /// Restarts in a fresh terminal; Claude resumes this tile's session unless `newSession` is set.
