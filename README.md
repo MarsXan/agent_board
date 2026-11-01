@@ -72,8 +72,8 @@ claude"`), pick the one AgentBoard uses in the gear menu. It lists `~/.claude`, 
 - A console keeps the account it started in, since its conversation lives there; **Restart with New Session** moves it
   to the chosen one.
 - The choice is saved with the board. A board from before this setting keeps the account AgentBoard was started in.
-- Each account has its own login, usage limits and trusted folders, so the first console in a folder may ask you to
-  trust it again.
+- Each account has its own login, usage limits and trusted folders, so Claude asks again whether to trust a folder in
+  another account. AgentBoard answers that for the open project's folders (see Known limits).
 
 ### Spending limits
 
@@ -349,10 +349,16 @@ so your own board is untouched: `test-instance.sh` opens it (with its own worktr
 
 ## Known limits
 
-- A Claude console reads as **Starting** until Claude's first hook arrives, which happens after you trust the folder.
-  If it hasn't started after 45 seconds it shows **Needs you**, with what its screen asks (trusting the folder, logging
-  in, an API key), and you get a notification; a run's step waits for it instead of timing out. If hooks are disabled
-  in your Claude settings, statuses won't update and the command bar won't send to those consoles.
+- A Claude console reads as **Starting** until Claude's first hook arrives, and Claude sends none while it asks
+  whether to trust the folder. AgentBoard watches the screen and answers **Yes, I trust this folder** for the open
+  project's folders: the project folder, folders inside it, and worktrees of it, which covers every workflow step. You
+  chose them by opening the project, and its workflows run their code anyway. Claude then remembers the whole
+  repository in that account, so it's asked once per project and account; the log notes each answer. A console in
+  any other folder shows **Needs you** as soon as the prompt appears, and AgentBoard never answers for it (nor for
+  your home folder, which the board shows when no project is open). Anything else that holds Claude up (logging in,
+  an API key) shows **Needs you** after 45 seconds, with what its screen asks, and you get a notification; a run's
+  step waits for it instead of timing out. If hooks are disabled in your Claude settings, statuses won't update and
+  the command bar won't send to those consoles.
 - Interrupting a console yourself (Esc or ⌃C in it) is noticed; other ways of stopping Claude mid-turn show up as
   **Done** once Claude reports it has been idle for a minute.
 - Dictation uses macOS speech recognition in your system language, on the Mac when it supports that.

@@ -14,6 +14,8 @@ protocol TileViewDelegate: AnyObject {
     func tileWillShowMenu(_ tile: TileView, menu: NSMenu)
     /// The Claude account consoles start in now: a config folder, or "" for the default one.
     var claudeAccountForNewConsoles: String { get }
+    /// Whether to answer Claude's "trust this folder" prompt for this console (see `TrustPrompt.mayAnswer`).
+    func mayTrustFolder(of tile: TileView) -> Bool
 }
 
 /// A view that re-runs `layout()` whenever its size changes.
@@ -63,6 +65,8 @@ final class TileView: FlippedView {
     private(set) var generation = 0
     /// Set when a Claude console didn't start in time, with why (a trust or login prompt), until it starts.
     private var startWarning: String?
+    /// When a console last answered Claude's trust prompt, so answers go a moment apart.
+    private static var lastTrustAnswer = Date.distantPast
 
     /// Identifies this launch in hook reports: "<tile id>/<generation>".
     var consoleTag: String { "\(id.uuidString)/\(generation)" }
@@ -156,21 +160,53 @@ final class TileView: FlippedView {
         if kind == .claude { checkStarted(launch: generation) }
     }
 
-    /// A Claude console that hasn't reported starting after a while is waiting for a person (a trust or login
-    /// prompt sends no hooks): it shows as needing you, with what its screen asks.
-    private func checkStarted(launch: Int) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + StartupScreen.waitBeforeWarning) { [weak self] in
+    /// Watches a Claude console's screen until Claude reports starting; a trust or login prompt sends no hooks.
+    /// Claude's trust prompt is answered for the open project's folders and shown as needing you at once for
+    /// others; anything else that holds Claude up shows as needing you after `waitBeforeWarning`. No key is sent
+    /// after the answer, so nothing reaches Claude's own prompt.
+    private func checkStarted(launch: Int, since started: Date = Date(), keys: Int = 0, answered: Date? = nil) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
             guard let self, self.generation == launch, self.status == .starting, self.isRunning else { return }
             let screen = self.terminal.visibleRowsText(0..<300).joined(separator: "\n")
-            let reason = StartupScreen.problem(onScreen: screen)
-            let previous = self.status
-            self.startWarning = reason
-            self.activity = reason
-            self.setStatus(.needsYou)
-            self.updateHeader()
-            Log.warning("\(self.name) hasn't started: \(reason)")
-            self.delegate?.tileActivityDidChange(self, previousStatus: previous)
+            let now = Date()
+            var keys = keys
+            var answered = answered
+            if StartupScreen.isTrustPrompt(screen) {
+                guard self.delegate?.mayTrustFolder(of: self) == true else {
+                    return self.warnNotStarted(StartupScreen.problem(onScreen: screen))
+                }
+                if answered == nil, keys < 6, let key = TrustPrompt.nextKey(onScreen: screen) {
+                    // Each answer makes that console's Claude save the account's settings, and two saving at once
+                    // can lose one: when another console just answered, this one answers on its next look.
+                    if key != TrustPrompt.confirm || now.timeIntervalSince(Self.lastTrustAnswer) >= 1.5 {
+                        self.terminal.send(txt: key)
+                        keys += 1
+                        if key == TrustPrompt.confirm {
+                            answered = now
+                            Self.lastTrustAnswer = now
+                            Log.info("\(self.name): answered Claude's trust prompt for \(self.cwd), a folder of the open project")
+                        }
+                    }
+                } else if now.timeIntervalSince(answered ?? started) > 10 {
+                    // Still asking after the answer, or a prompt that can't be read: a person answers it.
+                    return self.warnNotStarted(StartupScreen.problem(onScreen: screen))
+                }
+            } else if now.timeIntervalSince(started) >= StartupScreen.waitBeforeWarning {
+                return self.warnNotStarted(StartupScreen.problem(onScreen: screen))
+            }
+            self.checkStarted(launch: launch, since: started, keys: keys, answered: answered)
         }
+    }
+
+    /// Shows a console that hasn't started as needing you, with why.
+    private func warnNotStarted(_ reason: String) {
+        let previous = status
+        startWarning = reason
+        activity = reason
+        setStatus(.needsYou)
+        updateHeader()
+        Log.warning("\(name) hasn't started: \(reason)")
+        delegate?.tileActivityDidChange(self, previousStatus: previous)
     }
 
     /// Hangs up the terminal's foreground job (the agent, or whatever the shell is running) and the shell

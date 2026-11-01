@@ -565,6 +565,11 @@ extension BoardController: TileViewDelegate {
 
     var claudeAccountForNewConsoles: String { claudeConfigDir }
 
+    func mayTrustFolder(of tile: TileView) -> Bool {
+        TrustPrompt.mayAnswer(isWorkflowStep: tile.runID != nil, folders: [tile.cwd, tile.worktreeOf].compactMap { $0 },
+                              project: projectPath)
+    }
+
     func tileWillShowMenu(_ tile: TileView, menu: NSMenu) {
         addTeamItems(for: tile, to: menu)
     }

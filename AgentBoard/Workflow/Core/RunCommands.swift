@@ -109,6 +109,17 @@ enum RunGit {
     /// Why committing everything in `path` as one project would be a mistake: it's the disk, your home folder or a
     /// folder like Desktop, or it holds other repositories. Nil when it looks like a project.
     static func tooBroadForRepository(_ path: String, home: String = NSHomeDirectory()) -> String? {
+        if let reason = tooBroadForProject(path, home: home) { return reason }
+        let folder = URL(fileURLWithPath: path).standardizedFileURL.path
+        if let nested = repositories(under: folder).first {
+            return "\(folder) holds other git repositories (\(nested)), so it looks like a folder of projects rather than one project."
+        }
+        return nil
+    }
+
+    /// Why `path` can't be one project at all: it's the disk, your home folder (or holds it), or a personal folder
+    /// like Desktop. Nil otherwise.
+    static func tooBroadForProject(_ path: String, home: String = NSHomeDirectory()) -> String? {
         let folder = URL(fileURLWithPath: path).standardizedFileURL.path
         let name = (folder as NSString).lastPathComponent
         if folder == "/" || folder == home || home.hasPrefix(folder + "/") {
@@ -116,9 +127,6 @@ enum RunGit {
         }
         if (folder as NSString).deletingLastPathComponent == home, personalFolders.contains(name) {
             return "\(name) is one of your personal folders, with files from many projects, so it can't be one project's repository."
-        }
-        if let nested = repositories(under: folder).first {
-            return "\(folder) holds other git repositories (\(nested)), so it looks like a folder of projects rather than one project."
         }
         return nil
     }
