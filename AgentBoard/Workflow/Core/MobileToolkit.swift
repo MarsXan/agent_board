@@ -186,3 +186,36 @@ enum MobileToolkit {
         return workflow
     }
 }
+
+/// Packs from Claude's official plugin marketplace, when it's installed: frontend-design, a skill for distinctive,
+/// production-grade interfaces, for web, dashboard and desktop components.
+enum OfficialPlugins {
+    static let uiKinds: Set<String> = ["web", "dashboard", "desktop"]
+
+    /// The marketplace's folder, in the Claude account AgentBoard uses, else in the default one.
+    static var folder: URL? {
+        let accounts = [ClaudeAccounts.configFolder(for: ClaudeAccounts.selected), NSHomeDirectory() + "/.claude"]
+        return accounts.lazy
+            .map { URL(fileURLWithPath: $0).appendingPathComponent("plugins/marketplaces/claude-plugins-official") }
+            .first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("plugins").path) }
+    }
+
+    static var frontendDesign: NamedValue? {
+        guard let plugin = folder?.appendingPathComponent("plugins/frontend-design"),
+              FileManager.default.fileExists(atPath: plugin.appendingPathComponent("skills").path) else { return nil }
+        return NamedValue(name: "frontend-design", value: (plugin.path as NSString).abbreviatingWithTildeInPath)
+    }
+
+    /// Adds frontend-design to a project with a user interface (web, dashboard, desktop), and gives those components it.
+    static func add(_ pack: NamedValue?, to config: inout ProjectConfig) {
+        guard let pack, config.components.contains(where: { uiKinds.contains($0.kind) }) else { return }
+        if let index = config.packs.firstIndex(where: { $0.name == pack.name }) {
+            config.packs[index].value = pack.value
+        } else {
+            config.packs.append(pack)
+        }
+        for index in config.components.indices where uiKinds.contains(config.components[index].kind) && !config.components[index].packs.contains(pack.name) {
+            config.components[index].packs.append(pack.name)
+        }
+    }
+}

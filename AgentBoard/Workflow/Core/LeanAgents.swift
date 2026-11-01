@@ -9,13 +9,14 @@ enum LeanAgents {
     static let keepAll = "all"
 
     /// The `enabledPlugins` overrides that switch off the account's plugins, except those named in `keep` (by plugin
-    /// name or full `name@marketplace`).
+    /// name or full `name@marketplace`) and language servers (`*-lsp`): code intelligence helps agents and costs
+    /// little.
     static func disabledPlugins(enabled: [String: Any], keep: [String]) -> [String: Bool] {
         guard !keep.contains(keepAll) else { return [:] }
         var off: [String: Bool] = [:]
         for (key, value) in enabled where (value as? Bool) == true {
             let name = String(key.split(separator: "@").first ?? Substring(key))
-            if !keep.contains(key), !keep.contains(name) { off[key] = false }
+            if !keep.contains(key), !keep.contains(name), !name.hasSuffix("-lsp") { off[key] = false }
         }
         return off
     }

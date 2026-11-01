@@ -98,6 +98,7 @@ struct ProjectFiles {
             if let toolkit = MobileToolkit.installedFolder, config.components.contains(where: { MobileToolkit.isMobile($0.kind) }) {
                 MobileToolkit.add(MobileToolkit.packs(in: toolkit), to: &config)
             }
+            OfficialPlugins.add(OfficialPlugins.frontendDesign, to: &config)
             try save(config)
         }
         for role in BuiltInRoles.files {
@@ -163,10 +164,15 @@ struct ProjectFiles {
 enum ComponentDetector {
     static func detect(in root: URL) -> [ProjectComponent] {
         var found: [ProjectComponent] = []
-        if let component = component(at: root, id: "app", path: ".") { found.append(component) }
-        // A cross-platform app's android, ios and other folders are its own, not components of their own.
-        let platformFolders: Set<String> = ["flutter", "react-native"].contains(found.first?.kind ?? "")
+        if var component = component(at: root, id: "app", path: ".") {
+            if component.kind == "devops" { component.id = "infra" }
+            found.append(component)
+        }
+        // A cross-platform app's android, ios and other folders are its own, not components of their own; so is a
+        // Tauri app's src-tauri.
+        var platformFolders: Set<String> = ["flutter", "react-native"].contains(found.first?.kind ?? "")
             ? ["android", "ios", "macos", "linux", "windows", "web"] : []
+        if found.first?.stack.contains("Tauri") == true { platformFolders.insert("src-tauri") }
         let children = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
         for child in children.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
             let name = child.lastPathComponent
@@ -197,8 +203,15 @@ enum ComponentDetector {
     }
 
     static func component(at folder: URL, id: String, path: String) -> ProjectComponent? {
-        let has = { (name: String) in FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path) }
+        let files = FileManager.default
+        let has = { (name: String) in files.fileExists(atPath: folder.appendingPathComponent(name).path) }
+        let read = { (name: String) in (try? String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8)) ?? "" }
         let name = folder.lastPathComponent.lowercased()
+        let contents = ((try? files.contentsOfDirectory(atPath: folder.path)) ?? []).sorted()
+        func make(_ kind: String, _ stack: [String], _ checks: [(String, String)]) -> ProjectComponent {
+            ProjectComponent(id: id, kind: kind, path: path, stack: stack.joined(separator: ", "),
+                             checks: checks.map { NamedValue(name: $0.0, value: $0.1) })
+        }
 
         if has("package.json") {
             let manifest = (try? Data(contentsOf: folder.appendingPathComponent("package.json")))
@@ -207,51 +220,133 @@ enum ComponentDetector {
             let dependencies = (manifest["dependencies"] as? [String: Any] ?? [:])
                 .merging(manifest["devDependencies"] as? [String: Any] ?? [:]) { first, _ in first }
             let runner = has("pnpm-lock.yaml") ? "pnpm" : has("yarn.lock") ? "yarn" : has("bun.lockb") || has("bun.lock") ? "bun" : "npm run"
-            let checks = ["test", "lint", "build"].filter { scripts[$0] != nil }
-                .map { NamedValue(name: $0, value: runner == "npm run" && $0 == "test" ? "npm test" : "\(runner) \($0)") }
-            let isBackend = ["@nestjs/core", "express", "fastify", "koa", "@hapi/hapi"].contains { dependencies[$0] != nil }
-            let isUI = ["react", "vue", "svelte", "next", "@angular/core", "solid-js"].contains { dependencies[$0] != nil }
+            var checks = ["test", "lint", "build"].filter { scripts[$0] != nil }
+                .map { ($0, runner == "npm run" && $0 == "test" ? "npm test" : "\(runner) \($0)") }
+            let isTauri = has("src-tauri/tauri.conf.json") || has("src-tauri/Cargo.toml")
+            let isElectron = dependencies["electron"] != nil
+            let isBackend = ["@nestjs/core", "express", "fastify", "koa", "@hapi/hapi", "hono"].contains { dependencies[$0] != nil }
+            let isUI = ["react", "vue", "svelte", "next", "@angular/core", "solid-js", "nuxt", "astro", "@sveltejs/kit"].contains { dependencies[$0] != nil }
             let isDashboard = isUI && ["admin", "dashboard", "panel", "console"].contains { name.contains($0) }
-            let kind = has("app.json") && dependencies["react-native"] != nil ? "react-native"
-                : isBackend ? "backend" : isDashboard ? "dashboard" : isUI ? "web" : "backend"
-            let stack = [("@nestjs/core", "NestJS"), ("express", "Express"), ("fastify", "Fastify"), ("next", "Next.js"),
-                         ("react", "React"), ("vue", "Vue"), ("svelte", "Svelte"), ("vite", "Vite"), ("socket.io", "Socket.IO"),
-                         ("prisma", "Prisma"), ("typeorm", "TypeORM"), ("react-native", "React Native")]
+            let isNative = dependencies["react-native"] != nil && (has("app.json") || dependencies["expo"] != nil)
+            let kind = isTauri || isElectron ? "desktop" : isNative ? "react-native" : isBackend ? "backend" : isDashboard ? "dashboard" : isUI ? "web" : "backend"
+            if isTauri { checks.append(("tauri", "cargo test --manifest-path src-tauri/Cargo.toml")) }
+            let stack = [("electron", "Electron"), ("@tauri-apps/api", "Tauri"), ("@nestjs/core", "NestJS"), ("express", "Express"),
+                         ("fastify", "Fastify"), ("hono", "Hono"), ("next", "Next.js"), ("nuxt", "Nuxt"), ("@remix-run/react", "Remix"),
+                         ("astro", "Astro"), ("@sveltejs/kit", "SvelteKit"), ("react", "React"), ("vue", "Vue"), ("svelte", "Svelte"),
+                         ("@angular/core", "Angular"), ("vite", "Vite"), ("socket.io", "Socket.IO"), ("prisma", "Prisma"),
+                         ("typeorm", "TypeORM"), ("expo", "Expo"), ("react-native", "React Native")]
                 .filter { dependencies[$0.0] != nil }.map(\.1)
-            return ProjectComponent(id: id, kind: kind, path: path, stack: stack.joined(separator: ", "), checks: checks)
+            return make(kind, (isTauri && !stack.contains("Tauri") ? ["Tauri"] : []) + stack, checks)
+        }
+        if has("deno.json") || has("deno.jsonc") {
+            return make("backend", ["Deno"], [("test", "deno test"), ("lint", "deno lint")])
         }
         if has("pubspec.yaml") {
-            return ProjectComponent(id: id, kind: "flutter", path: path, stack: "Flutter",
-                                    checks: [NamedValue(name: "test", value: "flutter test"), NamedValue(name: "lint", value: "flutter analyze")])
+            return make("flutter", ["Flutter"], [("test", "flutter test"), ("lint", "flutter analyze")])
         }
-        if has("build.gradle.kts") || has("build.gradle") {
-            let android = has("app/src/main/AndroidManifest.xml") || has("src/main/AndroidManifest.xml")
-            return ProjectComponent(id: id, kind: android ? "mobile-android" : "backend", path: path, stack: android ? "Android, Gradle" : "Gradle",
-                                    checks: [NamedValue(name: "test", value: "./gradlew test")] + (android ? [NamedValue(name: "lint", value: "./gradlew lint")] : []))
+        if has("build.gradle.kts") || has("build.gradle") || has("settings.gradle.kts") || has("settings.gradle") {
+            let gradle = ["build.gradle.kts", "build.gradle", "shared/build.gradle.kts", "composeApp/build.gradle.kts", "app/build.gradle.kts"]
+                .map(read).joined(separator: "\n")
+            let wrapper = has("gradlew") ? "./gradlew" : "gradle"
+            if gradle.contains("multiplatform") {
+                return make("kmp", ["Kotlin Multiplatform"] + (gradle.contains("compose") ? ["Compose Multiplatform"] : []),
+                            [("test", "\(wrapper) allTests")])
+            }
+            if has("app/src/main/AndroidManifest.xml") || has("src/main/AndroidManifest.xml") {
+                return make("mobile-android", ["Android", "Gradle"], [("test", "\(wrapper) test"), ("lint", "\(wrapper) lint")])
+            }
+            let framework = gradle.contains("org.springframework.boot") ? ["Spring Boot"] : gradle.contains("io.ktor") ? ["Ktor"] : []
+            let language = has("build.gradle.kts") && gradle.contains("kotlin") ? "Kotlin" : "Java"
+            return make("backend", [language] + framework + ["Gradle"], [("test", "\(wrapper) test"), ("build", "\(wrapper) build -x test")])
+        }
+        if has("pom.xml") {
+            let wrapper = has("mvnw") ? "./mvnw" : "mvn"
+            let framework = read("pom.xml").contains("spring-boot") ? ["Spring Boot"] : []
+            return make("backend", ["Java"] + framework + ["Maven"], [("test", "\(wrapper) -q test"), ("build", "\(wrapper) -q -DskipTests package")])
         }
         if has("Package.swift") {
-            return ProjectComponent(id: id, kind: "backend", path: path, stack: "Swift package",
-                                    checks: [NamedValue(name: "test", value: "swift test"), NamedValue(name: "build", value: "swift build")])
+            return make("backend", ["Swift package"], [("test", "swift test"), ("build", "swift build")])
         }
-        let contents = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted()
         if let container = contents.first(where: { $0.hasSuffix(".xcworkspace") }) ?? contents.first(where: { $0.hasSuffix(".xcodeproj") }) {
-            return ProjectComponent(id: id, kind: "mobile-ios", path: path, stack: "iOS",
-                                    checks: xcodeChecks(container: container, folders: contents))
+            // A Mac app is a desktop app, checked on the Mac rather than an iPhone simulator.
+            let project = contents.first { $0.hasSuffix(".xcodeproj") }.map { read($0 + "/project.pbxproj") } ?? ""
+            if project.contains("SDKROOT = macosx"), !project.contains("SDKROOT = iphoneos") {
+                return ProjectComponent(id: id, kind: "desktop", path: path, stack: "macOS", checks: macChecks(container: container, folders: contents))
+            }
+            return ProjectComponent(id: id, kind: "mobile-ios", path: path, stack: "iOS", checks: xcodeChecks(container: container, folders: contents))
         }
         if has("Project.swift") {
-            return ProjectComponent(id: id, kind: "mobile-ios", path: path, stack: "iOS")
+            return make("mobile-ios", ["iOS"], [])
+        }
+        if let dotnet = contents.first(where: { $0.hasSuffix(".csproj") }) ?? contents.first(where: { $0.hasSuffix(".sln") }) {
+            let project = contents.filter { $0.hasSuffix(".csproj") }.map(read).joined() + read(dotnet)
+            let isDesktop = ["UseWPF", "UseWindowsForms", "UseMaui"].contains(where: project.contains)
+            let isWeb = project.contains("Microsoft.NET.Sdk.Web")
+            return make(isDesktop ? "desktop" : "backend", [".NET"] + (isWeb ? ["ASP.NET Core"] : []) + (project.contains("UseMaui") ? ["MAUI"] : []),
+                        [("test", "dotnet test"), ("build", "dotnet build")])
         }
         if has("go.mod") {
-            return ProjectComponent(id: id, kind: "backend", path: path, stack: "Go",
-                                    checks: [NamedValue(name: "test", value: "go test ./..."), NamedValue(name: "build", value: "go build ./...")])
+            return make("backend", ["Go"], [("test", "go test ./..."), ("build", "go build ./...")])
         }
         if has("Cargo.toml") {
-            return ProjectComponent(id: id, kind: "backend", path: path, stack: "Rust",
-                                    checks: [NamedValue(name: "test", value: "cargo test"), NamedValue(name: "build", value: "cargo build")])
+            return make("backend", ["Rust"], [("test", "cargo test"), ("build", "cargo build")])
         }
-        if has("pyproject.toml") || has("requirements.txt") {
-            return ProjectComponent(id: id, kind: "backend", path: path, stack: "Python", checks: [NamedValue(name: "test", value: "pytest")])
+        if has("Gemfile") {
+            let rails = has("config/application.rb") || read("Gemfile").contains("\"rails\"") || read("Gemfile").contains("'rails'")
+            let test = has("spec") ? "bundle exec rspec" : rails ? "bin/rails test" : "bundle exec rake test"
+            return make("backend", ["Ruby"] + (rails ? ["Rails"] : []),
+                        [("test", test)] + (has(".rubocop.yml") ? [("lint", "bundle exec rubocop")] : []))
+        }
+        if has("composer.json") {
+            let laravel = has("artisan")
+            let phpunit = has("phpunit.xml") || has("phpunit.xml.dist")
+            return make("backend", ["PHP"] + (laravel ? ["Laravel"] : []) + (has("symfony.lock") ? ["Symfony"] : []),
+                        laravel ? [("test", "php artisan test")] : phpunit ? [("test", "vendor/bin/phpunit")] : [])
+        }
+        if has("mix.exs") {
+            return make("backend", ["Elixir"] + (read("mix.exs").contains(":phoenix") ? ["Phoenix"] : []),
+                        [("test", "mix test"), ("lint", "mix format --check-formatted")])
+        }
+        if has("pyproject.toml") || has("requirements.txt") || has("manage.py") {
+            let deps = (read("pyproject.toml") + read("requirements.txt")).lowercased()
+            let django = has("manage.py") || deps.contains("django")
+            let framework = django ? ["Django"] : deps.contains("fastapi") ? ["FastAPI"] : deps.contains("flask") ? ["Flask"] : []
+            let ruff = deps.contains("ruff") || has("ruff.toml") || has(".ruff.toml")
+            return make("backend", ["Python"] + framework,
+                        [("test", has("manage.py") ? "python manage.py test" : "pytest")] + (ruff ? [("lint", "ruff check .")] : []))
+        }
+        if has("CMakeLists.txt") {
+            return make("backend", ["C/C++", "CMake"], [("build", "cmake -S . -B build && cmake --build build"),
+                                                         ("test", "ctest --test-dir build --output-on-failure")])
+        }
+        if has("ProjectSettings/ProjectVersion.txt") {
+            let version = read("ProjectSettings/ProjectVersion.txt").split(separator: "\n")
+                .first { $0.hasPrefix("m_EditorVersion:") }.map { $0.dropFirst("m_EditorVersion:".count).trimmingCharacters(in: .whitespaces) }
+            return make("game-client", ["Unity" + (version.map { " \($0)" } ?? "")], [])
+        }
+        if has("project.godot") {
+            return make("game-client", ["Godot"], [])
+        }
+        // Infrastructure: Terraform, Helm, Docker Compose.
+        if contents.contains(where: { $0.hasSuffix(".tf") }) {
+            return make("devops", ["Terraform"], [("validate", "terraform init -backend=false -input=false >/dev/null && terraform validate"),
+                                                  ("format", "terraform fmt -check")])
+        }
+        if has("Chart.yaml") {
+            return make("devops", ["Helm"], [("lint", "helm lint .")])
+        }
+        if has("docker-compose.yml") || has("docker-compose.yaml") || has("compose.yaml") || has("compose.yml") {
+            return make("devops", ["Docker Compose"], [("config", "docker compose config -q")])
         }
         return nil
+    }
+
+    /// A Mac app's check: its tests on this Mac when it has a test target folder, else a build.
+    static func macChecks(container: String, folders: [String]) -> [NamedValue] {
+        let quote = { (text: String) in "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        let flag = container.hasSuffix(".xcworkspace") ? "-workspace" : "-project"
+        let base = "xcodebuild \(flag) \(quote(container)) -scheme \(quote((container as NSString).deletingPathExtension)) -quiet -destination 'platform=macOS'"
+        return folders.contains(where: { $0.hasSuffix("Tests") }) ? [NamedValue(name: "test", value: base + " test")]
+            : [NamedValue(name: "build", value: base + " build")]
     }
 }

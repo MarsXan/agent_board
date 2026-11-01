@@ -259,9 +259,17 @@ made) and `end`.
 - Runs survive a relaunch: the consoles resume their sessions and the steps carry on, with their timeouts set again.
 - Opening another project folder pauses this project's runs where they are; a check or merge that finishes meanwhile
   is done again when you open the project again, and consoles that finished unheard are asked to report again.
-- A check step with no commands passes but says "Nothing ran", so a project without tests doesn't look tested. Xcode
-  apps get a check when the project is set up: their tests on an iPhone simulator of the newest iOS when there's a
-  `<App>Tests` folder, else a simulator build.
+- A check step with no commands passes but says "Nothing ran", so a project without tests doesn't look tested.
+- Setting up a project finds its components and their check commands: Node and TypeScript (NestJS, Express, Fastify,
+  Hono, Next.js, Nuxt, Remix, Astro, SvelteKit, React, Vue, Svelte, Angular), Deno, Flutter, React Native and Expo,
+  Android, Kotlin Multiplatform, Java and Kotlin on Gradle or Maven (Spring Boot, Ktor), Swift packages, iOS and macOS
+  apps (tests on an iPhone simulator of the newest iOS, or on the Mac), .NET, Go, Rust, Ruby and Rails, PHP and
+  Laravel, Elixir and Phoenix, Python (Django, FastAPI, Flask, ruff), C and C++ with CMake, Unity and Godot, and
+  Terraform, Helm and Docker Compose. Electron, Tauri and Mac apps are **desktop** components.
+- Web, dashboard and desktop components get the **frontend-design** pack (Claude's official skill for distinctive,
+  production-grade interfaces) when its marketplace is installed. Language servers (the official `*-lsp` plugins)
+  give agents go-to-definition and diagnostics; install the ones for your stacks in Claude Code, and workflow agents
+  keep them even when starting lean.
 - A run's worktree is removed once the run is done or deleted and no console works in it. The branch stays, and git
   keeps a worktree that has uncommitted changes. A failed or cancelled run keeps its worktree for a retry.
 - New projects default to Sonnet, medium effort and the `auto` permission mode for speed. Agents and single steps

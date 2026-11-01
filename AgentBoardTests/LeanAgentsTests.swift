@@ -3,11 +3,12 @@ import XCTest
 /// Workflow agents that start without the account's plugins and MCP servers.
 final class LeanAgentsTests: XCTestCase {
     let enabled: [String: Any] = ["atlassian@claude-plugins-official": true, "figma@claude-plugins-official": true,
-                                  "design@knowledge-work-plugins": true, "old@somewhere": false]
+                                  "design@knowledge-work-plugins": true, "old@somewhere": false, "swift-lsp@claude-plugins-official": true]
 
     func testPluginsAreSwitchedOffExceptTheOnesKept() {
         XCTAssertEqual(LeanAgents.disabledPlugins(enabled: enabled, keep: []),
-                       ["atlassian@claude-plugins-official": false, "figma@claude-plugins-official": false, "design@knowledge-work-plugins": false])
+                       ["atlassian@claude-plugins-official": false, "figma@claude-plugins-official": false, "design@knowledge-work-plugins": false],
+                       "language servers stay on")
         XCTAssertEqual(LeanAgents.disabledPlugins(enabled: enabled, keep: ["figma", "design@knowledge-work-plugins"]),
                        ["atlassian@claude-plugins-official": false], "kept by plugin name or full name")
         XCTAssertEqual(LeanAgents.disabledPlugins(enabled: enabled, keep: ["all"]), [:])

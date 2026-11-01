@@ -246,6 +246,7 @@ final class ProjectWorkspace: ObservableObject {
             MobileToolkit.add(MobileToolkit.packs(in: toolkit), to: &merged)
         }
         MobileToolkit.assignPacks(&merged)
+        OfficialPlugins.add(OfficialPlugins.frontendDesign, to: &merged)
         try save(merged)
         for role in proposal.roles { try save(role) }
         for workflow in proposal.workflows { try save(workflow) }

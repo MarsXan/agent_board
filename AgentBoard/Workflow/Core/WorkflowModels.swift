@@ -77,7 +77,7 @@ struct ProjectComponent: Equatable, Codable, Identifiable {
     var packs: [String] = []
 
     static let kinds = ["mobile-ios", "mobile-android", "flutter", "react-native", "kmp", "backend", "web",
-                        "dashboard", "devops", "game-client", "game-server", "docs"]
+                        "dashboard", "desktop", "devops", "game-client", "game-server", "docs"]
 }
 
 enum MergePolicy: String, CaseIterable, Codable, Identifiable {
