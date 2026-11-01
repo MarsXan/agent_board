@@ -59,10 +59,13 @@ enum KnowledgePacks {
 /// plus the `mobile` CLI. Mobile components load its core pack and their platform's pack, and checks can use
 /// `mobile verify` and `mobile risk`.
 enum MobileToolkit {
-    /// Where Claude Code keeps the toolkit when it's installed as a plugin marketplace.
+    /// Where Claude Code keeps the toolkit when it's installed as a plugin marketplace: in the Claude account
+    /// AgentBoard uses, else in the default one.
     static var installedFolder: URL? {
-        let folder = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".claude/plugins/marketplaces/mobile-coding-agents")
-        return FileManager.default.fileExists(atPath: folder.appendingPathComponent("core/.claude-plugin/plugin.json").path) ? folder : nil
+        let accounts = [ClaudeAccounts.configFolder(for: ClaudeAccounts.selected), NSHomeDirectory() + "/.claude"]
+        return accounts.lazy
+            .map { URL(fileURLWithPath: $0).appendingPathComponent("plugins/marketplaces/mobile-coding-agents") }
+            .first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("core/.claude-plugin/plugin.json").path) }
     }
 
     /// The toolkit's packs in a checkout: every folder with `.claude-plugin/plugin.json`, named "mobile-<folder>".

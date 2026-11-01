@@ -169,7 +169,7 @@ final class HookBridge {
 
     /// The padding of the status line in your Claude Code settings.
     private static func yourStatusLinePadding() -> Int? {
-        let config = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"] ?? NSHomeDirectory() + "/.claude"
+        let config = ClaudeAccounts.configFolder(for: ClaudeAccounts.selected)
         guard let data = FileManager.default.contents(atPath: config + "/settings.json"),
               let settings = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let statusLine = settings["statusLine"] as? [String: Any] else { return nil }

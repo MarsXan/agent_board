@@ -44,6 +44,9 @@ struct TileRecord: Codable {
     /// Set for a console that runs a workflow step.
     var runID: String?
     var nodeID: String?
+    /// The Claude account the console runs in: its config folder, or "" for the default account. A console keeps
+    /// its account, since its conversation lives there. Nil for consoles saved before accounts could be chosen.
+    var claudeConfigDir: String?
 }
 
 extension TileRecord {
@@ -75,6 +78,9 @@ struct BoardRecord: Codable {
     var defaultKind: AgentKind?
     var permissionMode: String?
     var useWorktrees: Bool?
+    /// The Claude account new consoles use: a config folder, or "" for the default account. Nil in boards saved
+    /// before accounts could be chosen.
+    var claudeConfigDir: String?
 }
 
 enum BoardStore {

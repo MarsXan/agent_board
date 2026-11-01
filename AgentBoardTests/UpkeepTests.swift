@@ -213,6 +213,81 @@ final class UpkeepTests: XCTestCase {
         XCTAssertFalse(WorktreeSweep.looksLikeRunID("ada-1a2b3c"))
     }
 
+    // MARK: Claude accounts
+
+    func testAccountAliasesAreRead() {
+        let home = "/Users/me"
+        let text = """
+        export PATH=$HOME/bin:$PATH
+        alias claude1="CLAUDE_CONFIG_DIR=~/.claude-account1 claude"
+        alias claudeP='CLAUDE_CONFIG_DIR=$HOME/.claude-accountP claude --model opus'
+          alias work="env CLAUDE_CONFIG_DIR=/Volumes/Work/claude/ claude"
+        alias ll="ls -la"
+        # alias old="CLAUDE_CONFIG_DIR=~/.claude-old claude"
+        """
+        XCTAssertEqual(ClaudeAccounts.aliases(in: text, home: home), [
+            "/Users/me/.claude-account1": "claude1", "/Users/me/.claude-accountP": "claudeP", "/Volumes/Work/claude": "work",
+        ])
+        XCTAssertEqual(ClaudeAccounts.expand("${HOME}/.claude-x/", home: home), "/Users/me/.claude-x")
+    }
+
+    func testAccountsAreFound() throws {
+        let home = realTemporaryDirectory() + "/ab-home-\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: home) }
+        let files = FileManager.default
+        for folder in [".claude/projects", ".claude-account1", ".claude-accountP", ".claude-config-backup-1", ".claude-work"] {
+            try files.createDirectory(atPath: "\(home)/\(folder)", withIntermediateDirectories: true)
+        }
+        // Accounts used through CLAUDE_CONFIG_DIR keep their own .claude.json; a backup doesn't.
+        for folder in [".claude-account1", ".claude-accountP"] { files.createFile(atPath: "\(home)/\(folder)/.claude.json", contents: Data("{}".utf8)) }
+        try "alias claudeP=\"CLAUDE_CONFIG_DIR=~/.claude-accountP claude\"\nalias w=\"CLAUDE_CONFIG_DIR=~/.claude-work claude\"\n"
+            .write(toFile: home + "/.zshrc", atomically: true, encoding: .utf8)
+
+        let accounts = ClaudeAccounts.detect(home: home, inherited: [:])
+        XCTAssertEqual(accounts.map(\.name), ["claude", "claude-account1", "claudeP", "w"])
+        XCTAssertEqual(accounts[0].folder, "", "the default account sets no CLAUDE_CONFIG_DIR")
+        XCTAssertEqual(accounts[0].path, home + "/.claude")
+        XCTAssertEqual(accounts[2].folder, home + "/.claude-accountP")
+
+        // Started from somewhere that set CLAUDE_CONFIG_DIR, the default account is still ~/.claude, and the
+        // inherited folder is listed as an account of its own.
+        let other = home + "/elsewhere"
+        try FileManager.default.createDirectory(atPath: other, withIntermediateDirectories: true)
+        let started = ClaudeAccounts.detect(home: home, inherited: ["CLAUDE_CONFIG_DIR": other])
+        XCTAssertEqual(started.first?.path, home + "/.claude")
+        XCTAssertTrue(started.contains { $0.folder == other })
+
+        // "" is the default account, a folder is that account, and nil (consoles saved before accounts could be
+        // chosen) is whatever AgentBoard was started with.
+        XCTAssertNil(ClaudeAccounts.environmentValue(for: "", inherited: ["CLAUDE_CONFIG_DIR": "/x"]))
+        XCTAssertEqual(ClaudeAccounts.environmentValue(for: "/y", inherited: ["CLAUDE_CONFIG_DIR": "/x"]), "/y")
+        XCTAssertEqual(ClaudeAccounts.environmentValue(for: nil, inherited: ["CLAUDE_CONFIG_DIR": "/x"]), "/x")
+        XCTAssertNil(ClaudeAccounts.environmentValue(for: nil, inherited: [:]))
+        XCTAssertEqual(ClaudeAccounts.configFolder(for: "", home: home, inherited: ["CLAUDE_CONFIG_DIR": "/x"]), home + "/.claude")
+    }
+
+    // MARK: Checks for Xcode apps
+
+    func testXcodeAppsGetChecks() throws {
+        let root = realTemporaryDirectory() + "/ab-xcode-\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        for folder in ["TicTacToe/TicTacToe.xcodeproj", "TicTacToe/TicTacToe", "TicTacToe/TicTacToeTests", "Bare/Bare.xcodeproj",
+                       "Pods/App.xcodeproj", "Pods/App.xcworkspace"] {
+            try FileManager.default.createDirectory(atPath: "\(root)/\(folder)", withIntermediateDirectories: true)
+        }
+        let tested = try XCTUnwrap(ComponentDetector.component(at: URL(fileURLWithPath: root + "/TicTacToe"), id: "app", path: "."))
+        XCTAssertEqual(tested.kind, "mobile-ios")
+        XCTAssertEqual(tested.checks.map(\.name), ["test"])
+        XCTAssertEqual(tested.checks[0].value, #"xcodebuild -project 'TicTacToe.xcodeproj' -scheme 'TicTacToe' -quiet -destination "platform=iOS Simulator,id=$(xcrun simctl list devices available | awk '/^-- iOS /{ios=1; next} /^-- /{ios=0} ios && /iPhone/ && match($0, /\([0-9A-F-]{36}\)/) {id=substr($0, RSTART+1, 36)} END{print id}')" test"#,
+                       "the command that ran a real project's tests on the simulator")
+        XCTAssertTrue(tested.checks[0].value.hasSuffix(" test"))
+
+        let bare = try XCTUnwrap(ComponentDetector.component(at: URL(fileURLWithPath: root + "/Bare"), id: "app", path: "."))
+        XCTAssertEqual(bare.checks, [NamedValue(name: "build", value: "xcodebuild -project 'Bare.xcodeproj' -scheme 'Bare' -quiet -destination 'generic/platform=iOS Simulator' build")])
+        let pods = try XCTUnwrap(ComponentDetector.component(at: URL(fileURLWithPath: root + "/Pods"), id: "app", path: "."))
+        XCTAssertTrue(pods.checks[0].value.hasPrefix("xcodebuild -workspace 'App.xcworkspace' -scheme 'App'"), "a workspace wins over its project")
+    }
+
     // MARK: Log
 
     func testLogWritesAndRotates() throws {

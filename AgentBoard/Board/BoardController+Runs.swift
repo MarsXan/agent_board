@@ -33,6 +33,7 @@ extension BoardController {
         record.teamID = team.id
         record.runID = runID
         record.nodeID = nodeID
+        record.claudeConfigDir = claudeConfigDir
         let tile = addTile(record)
         tile.start()
         refreshTeamFrame(team.id)

@@ -69,17 +69,21 @@ enum AgentLauncher {
             env[String(parts[0])] = parts.count > 1 ? String(parts[1]) : ""
         }
         let inherited = ProcessInfo.processInfo.environment
-        for key in ["TMPDIR", "SSH_AUTH_SOCK", "__CF_USER_TEXT_ENCODING", "CLAUDE_CONFIG_DIR"] {
+        for key in ["TMPDIR", "SSH_AUTH_SOCK", "__CF_USER_TEXT_ENCODING"] {
             if let value = inherited[key] { env[key] = value }
         }
+        // The Claude account chosen in Settings, so `claude -p` calls use it too.
+        env["CLAUDE_CONFIG_DIR"] = ClaudeAccounts.environmentValue(for: ClaudeAccounts.selected)
         env["SHELL"] = shell
         env["PATH"] = path
         return env
     }
 
-    /// `console` identifies the tile and launch ("<tile id>/<generation>") in hook reports.
-    static func environment(console: String, name: String) -> [String] {
+    /// `console` identifies the tile and launch ("<tile id>/<generation>") in hook reports. `account` is the
+    /// console's own Claude account (see `ClaudeAccounts.environmentValue`).
+    static func environment(console: String, name: String, account: String?) -> [String] {
         var env = baseEnvironment()
+        env["CLAUDE_CONFIG_DIR"] = ClaudeAccounts.environmentValue(for: account)
         env["TERM_PROGRAM"] = "AgentBoard"
         env["AGENTBOARD_CONSOLE"] = console
         env["AGENTBOARD_TILE_NAME"] = name
@@ -104,6 +108,9 @@ enum AgentLauncher {
         var pathAdditions: [String] = []
         /// Folders outside the working directory the session may read, such as the run's task files.
         var addDirs: [String] = []
+        /// The console's Claude account: a config folder, "" for the default one, nil for a console saved before
+        /// accounts could be chosen.
+        var account: String? = nil
     }
 
     /// Runs the agent (a Claude console under its own session ID, resumed if it already has a transcript),
@@ -115,7 +122,7 @@ enum AgentLauncher {
         var arguments = [command]
         if spec.kind == .claude {
             let id = spec.sessionID.uuidString.lowercased()
-            arguments += [hasTranscript(sessionID: id) ? "--resume" : "--session-id", id,
+            arguments += [hasTranscript(sessionID: id, account: spec.account) ? "--resume" : "--session-id", id,
                           "--settings", HookBridge.shared.settingsPath]
             if let agents = spec.agentsJSON, let agent = spec.agentName { arguments += ["--agents", agents, "--agent", agent] }
             if let model = spec.model { arguments += ["--model", model] }
@@ -134,9 +141,9 @@ enum AgentLauncher {
         return "if command -v \(command) >/dev/null 2>&1; then \(run); else \(missing); fi; \(reportExit); \(shellCommand)"
     }
 
-    static func hasTranscript(sessionID: String) -> Bool {
-        let configDir = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"] ?? NSHomeDirectory() + "/.claude"
-        let projects = URL(fileURLWithPath: configDir).appendingPathComponent("projects")
+    /// Whether the account already has this session's conversation, so the console resumes it.
+    static func hasTranscript(sessionID: String, account: String?) -> Bool {
+        let projects = URL(fileURLWithPath: ClaudeAccounts.configFolder(for: account)).appendingPathComponent("projects")
         let folders = (try? FileManager.default.contentsOfDirectory(at: projects, includingPropertiesForKeys: nil)) ?? []
         return folders.contains {
             FileManager.default.fileExists(atPath: $0.appendingPathComponent("\(sessionID).jsonl").path)

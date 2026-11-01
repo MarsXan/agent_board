@@ -222,6 +222,88 @@ final class WorkflowEngineTests: XCTestCase {
         XCTAssertNil(skip(builder, nil), "components the project doesn't have don't skip anything")
     }
 
+    // MARK: Steps that stop
+
+    /// The feature workflow up to its four parallel reviews.
+    private func atReviews() throws -> (WorkflowMachine, RunState) {
+        let machine = WorkflowMachine(workflow: try workflow("feature"), roles: BuiltInRoles.all)
+        var run = RunState(id: "r", itemID: "i", workflowID: "feature", branch: "ab/x")
+        _ = machine.start(&run)
+        _ = machine.finish(StepRecord(node: "spec", round: 1, verdict: "pass"), in: &run)
+        _ = machine.finish(StepRecord(node: "build", round: 1, verdict: "pass"), in: &run)
+        return (machine, run)
+    }
+
+    func testAStoppedReviewerHoldsTheReviews() throws {
+        var (machine, run) = try atReviews()
+        XCTAssertEqual(machine.stop(at: "security", reason: "Security reviewer's console exited", in: &run), [.waitForPerson(node: "security")])
+        XCTAssertEqual(run.node("security").status, .stopped)
+        var effects: [RunEffect] = []
+        for node in ["ux", "ui", "code"] { effects += machine.finish(StepRecord(node: node, round: 1, verdict: "pass"), in: &run) }
+        XCTAssertTrue(effects.isEmpty, "the approver waits for the security review: \(effects)")
+        XCTAssertEqual(run.waiting?.node, "security")
+
+        // Continue counts the stopped step as passed, and the reviews go on once, with all four.
+        XCTAssertEqual(machine.answer(.approved, note: nil, in: &run), [.startAgent(node: "approver", round: 1)])
+        XCTAssertEqual(run.node("security").status, .done)
+        XCTAssertNil(run.waiting)
+        XCTAssertTrue(run.ledger.contains { $0.text.contains("security pass") && $0.text.contains("ux pass") })
+    }
+
+    func testRetryingAStoppedReviewerRunsItAgain() throws {
+        var (machine, run) = try atReviews()
+        _ = machine.stop(at: "security", reason: "timed out", in: &run)
+        for node in ["ux", "ui", "code"] { _ = machine.finish(StepRecord(node: node, round: 1, verdict: "pass"), in: &run) }
+        XCTAssertEqual(machine.answer(.sentBack, note: "Look at auth too", in: &run), [.startAgent(node: "security", round: 2)])
+        XCTAssertEqual(run.node("security").feedback, "Look at auth too")
+        XCTAssertEqual(machine.finish(StepRecord(node: "security", round: 2, verdict: "changes"), in: &run), [.startAgent(node: "build", round: 2)],
+                       "the retried review's verdict routes like any other")
+    }
+
+    func testQuestionsAreAskedOneAtATime() throws {
+        var (machine, run) = try atReviews()
+        XCTAssertEqual(machine.stop(at: "security", reason: "Security timed out", in: &run), [.waitForPerson(node: "security")])
+        XCTAssertEqual(machine.stop(at: "ux", reason: "UX gave no verdict", detail: "its last words", in: &run), [],
+                       "the second question waits for the first to be answered")
+        XCTAssertEqual(run.waiting?.message, "Security timed out")
+        _ = machine.finish(StepRecord(node: "ui", round: 1, verdict: "pass"), in: &run)
+        _ = machine.finish(StepRecord(node: "code", round: 1, verdict: "pass"), in: &run)
+
+        XCTAssertEqual(machine.answer(.approved, note: nil, in: &run), [.waitForPerson(node: "ux")], "then the next one is asked")
+        XCTAssertEqual(run.waiting, WaitReason(node: "ux", message: "UX gave no verdict", isGate: false, detail: "its last words"))
+        XCTAssertEqual(machine.answer(.approved, note: nil, in: &run), [.startAgent(node: "approver", round: 1)])
+    }
+
+    func testAGateReachedWhileWaitingIsAskedNext() throws {
+        let workflow = WorkflowDefinition(id: "w", name: "W", start: "fork", nodes: [
+            WorkflowNode(id: "fork", kind: .agent, role: "builder"),
+            WorkflowNode(id: "a", kind: .agent, role: "builder"),
+            WorkflowNode(id: "b", kind: .agent, role: "builder"),
+            WorkflowNode(id: "gate", kind: .human, ask: "Ship it?"),
+            WorkflowNode(id: "done", kind: .end),
+        ], edges: [WorkflowEdge(from: "fork", to: "a"), WorkflowEdge(from: "fork", to: "b"),
+                   WorkflowEdge(from: "a", to: "gate"), WorkflowEdge(from: "b", to: "done"),
+                   WorkflowEdge(from: "gate", to: "done", when: "approved")])
+        let machine = WorkflowMachine(workflow: workflow, roles: BuiltInRoles.all)
+        var run = RunState(id: "r", itemID: "i", workflowID: "w", branch: "ab/x")
+        _ = machine.start(&run)
+        _ = machine.finish(StepRecord(node: "fork", round: 1, verdict: "pass"), in: &run)
+        _ = machine.stop(at: "b", reason: "b timed out", in: &run)
+        XCTAssertEqual(machine.finish(StepRecord(node: "a", round: 1, verdict: "pass"), in: &run), [])
+        XCTAssertEqual(run.waiting?.node, "b", "the gate doesn't take over the question about b")
+        XCTAssertEqual(machine.answer(.sentBack, note: nil, in: &run), [.startAgent(node: "b", round: 2), .waitForPerson(node: "gate")])
+        XCTAssertEqual(run.waiting, WaitReason(node: "gate", message: "Ship it?", isGate: true, detail: nil))
+    }
+
+    func testCancellingClearsStoppedSteps() throws {
+        var (machine, run) = try atReviews()
+        _ = machine.stop(at: "security", reason: "timed out", in: &run)
+        XCTAssertEqual(machine.answer(.rejected, note: nil, in: &run), [.finished(.cancelled)])
+        XCTAssertFalse(run.nodes.values.contains { [.running, .queued, .stopped].contains($0.status) })
+        XCTAssertEqual(machine.stop(at: "ux", reason: "late", in: &run), [], "a finished run doesn't start waiting again")
+        XCTAssertEqual(run.status, .cancelled)
+    }
+
     // MARK: Git and checks
 
     func testWorktreeCommitAndMerge() throws {

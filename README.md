@@ -59,8 +59,21 @@ To work in Xcode, run `xcodegen generate` and open the project. Xcode asks once 
 **Tidy** (⌥⌘L) lays teams out in blocks.
 
 **Settings** (gear chip), for consoles started afterwards: which CLI new consoles run (Claude Code, Codex, Gemini CLI,
-or a shell), Claude's permission mode, and whether each new console gets its own git worktree. The same menu sets the
-**spending limits** and shows what was spent today.
+or a shell), Claude's permission mode, whether each new console gets its own git worktree, and the **Claude account**.
+The same menu sets the **spending limits** and shows what was spent today.
+
+### Claude accounts
+
+If you use several Claude Code accounts through `CLAUDE_CONFIG_DIR` (say `alias claudeP="CLAUDE_CONFIG_DIR=~/.claude-accountP
+claude"`), pick the one AgentBoard uses in the gear menu. It lists `~/.claude`, every folder a shell alias points
+`CLAUDE_CONFIG_DIR` at (named after the alias), and other `~/.claude-*` folders with an account in them.
+
+- New consoles, and AgentBoard's own `claude -p` calls (the designer, the orchestrator), use the chosen account.
+- A console keeps the account it started in, since its conversation lives there; **Restart with New Session** moves it
+  to the chosen one.
+- The choice is saved with the board. A board from before this setting keeps the account AgentBoard was started in.
+- Each account has its own login, usage limits and trusted folders, so the first console in a folder may ask you to
+  trust it again.
 
 ### Spending limits
 
@@ -194,10 +207,18 @@ made) and `end`.
   and that one isn't among them. That keeps per-component builders and scoped reviewers fast. An item that names no
   components gets them from its first agent step, which is asked which components the change touches.
 - Loops are bounded (`max`, then `exhausted`), and a verdict with no edge stops the run and asks you.
+- A step that stops (it times out, ends without a verdict after the reminder, or its console exits) waits for you, and
+  a wait step it feeds waits too: parallel reviews never go on without one of them. **Continue** counts it as
+  passed, **Retry Step** runs it again. When several things need you at once, you're asked one at a time.
 - `merge` follows the project's policy. With `auto`, a repository with a GitHub remote gets a pull request through `gh`,
   and any other repository gets a local merge, through a temporary worktree when your checkout isn't on `main`.
   Changes that touch a human-review path (payments, auth, migrations, infrastructure…) wait for you first.
-- Runs survive a relaunch: the consoles resume their sessions and the steps carry on.
+- Runs survive a relaunch: the consoles resume their sessions and the steps carry on, with their timeouts set again.
+- Opening another project folder pauses this project's runs where they are; a check or merge that finishes meanwhile
+  is done again when you open the project again, and consoles that finished unheard are asked to report again.
+- A check step with no commands passes but says "Nothing ran", so a project without tests doesn't look tested. Xcode
+  apps get a check when the project is set up: their tests on an iPhone simulator of the newest iOS when there's a
+  `<App>Tests` folder, else a simulator build.
 - A run's worktree is removed once the run is done or deleted and no console works in it. The branch stays, and git
   keeps a worktree that has uncommitted changes. A failed or cancelled run keeps its worktree for a retry.
 - New projects default to Sonnet, medium effort and the `auto` permission mode for speed. Agents and single steps

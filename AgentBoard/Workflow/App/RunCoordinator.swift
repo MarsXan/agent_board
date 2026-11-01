@@ -5,8 +5,13 @@ import AppKit
 @MainActor
 final class RunCoordinator: ObservableObject {
     @Published private(set) var runs: [RunState] = []
+    /// The workspace owns this coordinator. Work finishing in the background holds the coordinator only weakly,
+    /// so it never outlives its workspace.
     unowned let workspace: ProjectWorkspace
     weak var board: BoardController?
+    /// Set when another project folder is opened: this project's runs pause where they are, and work that
+    /// finishes afterwards is dropped, to be done again when the project opens again.
+    private(set) var isClosed = false
 
     /// Messages to type into a console as soon as Claude is ready in it.
     private var pendingMessages: [UUID: String] = [:]
@@ -64,9 +69,10 @@ final class RunCoordinator: ObservableObject {
         if let folder = workspace.foldersNeedingGit.first {
             throw WorkflowError("\(folder) isn't a git repository with a commit yet", needsGit: true)
         }
-        let id = RunState.newID(for: item)
-        var run = RunState(id: id, itemID: item.id, workflowID: workflow.id, branch: RunState.branchName(for: item, runID: id))
+        let (id, branch) = uniqueNames(for: item)
+        var run = RunState(id: id, itemID: item.id, workflowID: workflow.id, branch: branch)
         run.parentRun = parentRun
+        Log.info("Run \(id) started for \(item.id) with the \(workflow.id) workflow on \(branch)")
         runs.append(run)
         mutate(id) { run, machine in machine.start(&run) }
         return self.run(id) ?? run
@@ -120,7 +126,7 @@ final class RunCoordinator: ObservableObject {
     // MARK: Console events
 
     func consoleEvent(_ event: HookEvent, tile: TileView) {
-        guard let runID = tile.runID, let nodeID = tile.nodeID, event.generation == tile.generation else { return }
+        guard !isClosed, let runID = tile.runID, let nodeID = tile.nodeID, event.generation == tile.generation else { return }
         switch event.name {
         case "session_start":
             // Give the TUI a moment to take input after its startup hooks.
@@ -152,14 +158,26 @@ final class RunCoordinator: ObservableObject {
         mutate(runID) { run, machine in machine.stop(at: nodeID, reason: "You closed \(name)'s console", in: &run) }
     }
 
-    /// After a relaunch, once the board's consoles are back.
+    /// Picks runs up again: after a relaunch, once the board's consoles are back, and when the project is opened
+    /// again. Agent steps whose console is gone stop; consoles that sat idle while the project was closed get their
+    /// task again; steps get their timeout back; check, git and backlog steps run again.
     func boardRestored() {
         for run in activeRuns {
-            for (nodeID, state) in run.nodes where state.status == .running {
-                if let tileID = state.tileID, board?.tile(id: tileID) == nil,
-                   workspace.workflow(run.workflowID)?.node(nodeID)?.kind == .agent {
+            guard let workflow = workspace.workflow(run.workflowID) else { continue }
+            for (nodeID, state) in run.nodes where state.status == .running && workflow.node(nodeID)?.kind == .agent {
+                guard let tileID = state.tileID else { continue }
+                guard let tile = board?.tile(id: tileID) else {
                     let name = title(of: nodeID, in: run)
                     mutate(run.id) { run, machine in machine.stop(at: nodeID, reason: "\(name)'s console is gone", in: &run) }
+                    continue
+                }
+                scheduleTimeout(run.id, nodeID, round: state.round, minutes: workflow.node(nodeID)?.timeout ?? 90)
+                // A console that just restarted gets its task on session start; one that kept running while the
+                // project was closed may have finished unheard, so it's asked to finish and report again.
+                if run.hold == nil, [.idle, .done].contains(tile.status) {
+                    resumeAfterRelaunch.remove(tile.id)
+                    deliver(StepPrompt.resume(taskFile: taskFile(run.id, nodeID, round: state.round).path,
+                                              because: "AgentBoard lost track of this step while its project was closed"), to: tile)
                 }
             }
         }
@@ -200,14 +218,14 @@ final class RunCoordinator: ObservableObject {
             permissionMode: node.settings.permission ?? role?.permission ?? config.defaults.permission,
             model: model, effort: node.settings.effort ?? role?.effort ?? config.defaults.effort,
             agentsJSON: agentsJSON, agentName: role?.name, pluginDirs: pluginDirs,
-            pathAdditions: KnowledgePacks.binFolders(pluginDirs), addDirs: [folder(runID).path])
+            pathAdditions: KnowledgePacks.binFolders(pluginDirs), addDirs: [folder(runID).path], account: tile.claudeConfigDir)
     }
 
     // MARK: Changing runs
 
     /// Applies a machine transition, saves the run and performs what it asks for.
     private func mutate(_ runID: String, _ change: (inout RunState, WorkflowMachine) -> [RunEffect]) {
-        guard let index = runs.firstIndex(where: { $0.id == runID }) else { return }
+        guard !isClosed, let index = runs.firstIndex(where: { $0.id == runID }) else { return }
         guard let workflow = workspace.workflow(runs[index].workflowID) else {
             runs[index].status = .failed
             runs[index].log("The workflow \(runs[index].workflowID) no longer exists")
@@ -225,7 +243,7 @@ final class RunCoordinator: ObservableObject {
 
     /// A bookkeeping change with nothing to perform.
     private func update(_ runID: String, _ change: (inout RunState) -> Void) {
-        guard let index = runs.firstIndex(where: { $0.id == runID }) else { return }
+        guard !isClosed, let index = runs.firstIndex(where: { $0.id == runID }) else { return }
         change(&runs[index])
         runs[index].updatedAt = Date()
         save(runs[index])
@@ -370,7 +388,7 @@ final class RunCoordinator: ObservableObject {
     /// input), then types the message again, up to three times.
     private func deliver(_ message: String, to tile: TileView, after delay: TimeInterval = 0) {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak tile] in
-            guard let self, let tile, tile.isRunning else { return }
+            guard let self, !self.isClosed, let tile, tile.isRunning else { return }
             let attempt = (self.unconfirmed[tile.id]?.attempt ?? 0) + 1
             self.unconfirmed[tile.id] = (message, attempt)
             tile.sendMessage(message)
@@ -430,7 +448,8 @@ final class RunCoordinator: ObservableObject {
 
     private func scheduleTimeout(_ runID: String, _ nodeID: String, round: Int, minutes: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + Double(minutes) * 60) { [weak self] in
-            guard let self, let run = self.run(runID), run.node(nodeID).status == .running, run.node(nodeID).round == round else { return }
+            guard let self, !self.isClosed, let run = self.run(runID), run.node(nodeID).status == .running,
+                  run.node(nodeID).round == round else { return }
             // Don't cut off a step paused for spending, or an agent still working or waiting on a permission prompt.
             if run.hold != nil {
                 self.scheduleTimeout(runID, nodeID, round: round, minutes: 15)
@@ -442,6 +461,42 @@ final class RunCoordinator: ObservableObject {
             }
             self.stop(runID, nodeID, "\(self.title(of: nodeID, in: run)) didn't finish within \(minutes) minutes")
         }
+    }
+
+    // MARK: Closing and names
+
+    /// Another project was opened: this one's runs pause where they are. Their state on disk is left as it was,
+    /// so opening the project again picks them up (`boardRestored`).
+    func close() {
+        guard !isClosed else { return }
+        isClosed = true
+        board = nil
+        queue = []
+        pendingMessages = [:]
+        unconfirmed = [:]
+        Log.info("Closed the runs of \(workspace.root.path) (\(activeRuns.count) in progress)")
+    }
+
+    /// A run ID and branch nothing else uses. Two backlog items whose titles start alike can start in the same
+    /// second, and an old run's branch could otherwise be picked up again.
+    private func uniqueNames(for item: WorkItem) -> (id: String, branch: String) {
+        let baseID = RunState.newID(for: item)
+        let baseBranch = RunState.branchName(for: item, runID: baseID)
+        let repositories = Set(workspace.folders.compactMap(RunGit.repositoryRoot))
+        var suffix = ""
+        var number = 1
+        func taken() -> Bool {
+            let id = baseID + suffix
+            let branch = baseBranch + suffix
+            return runs.contains { $0.id == id || $0.branch == branch }
+                || FileManager.default.fileExists(atPath: folder(id).path)
+                || repositories.contains { RunGit.branchExists(branch, in: $0) }
+        }
+        while taken() {
+            number += 1
+            suffix = "-\(number)"
+        }
+        return (baseID + suffix, baseBranch + suffix)
     }
 
     // MARK: Spending
@@ -615,11 +670,17 @@ final class RunCoordinator: ObservableObject {
         let packBins = KnowledgePacks.binFolders(workspace.config.packs.map(\.value))
         environment["PATH"] = KnowledgePacks.path(environment["PATH"], adding: packBins)
         let shell = AgentLauncher.shell
-        DispatchQueue.global(qos: .userInitiated).async {
+        // With nothing to run, the step passes, but says so instead of claiming checks passed.
+        if commands.isEmpty {
+            Log.warning("Run \(runID): \(nodeID) has no check commands, so nothing ran")
+        }
+        let summary = commands.isEmpty ? "Nothing ran: no check commands are set for this step or its components (Project settings)" : nil
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = CheckRunner.run(commands, shell: shell, environment: environment)
             DispatchQueue.main.async {
+                guard let self, !self.isClosed else { return }
                 let record = StepRecord(node: nodeID, round: round, verdict: result.passed ? "pass" : "fail",
-                                        summary: result.passed ? "Checks passed" : "Checks failed", output: result.output)
+                                        summary: summary ?? (result.passed ? "Checks passed" : "Checks failed"), output: result.output)
                 self.mutate(runID) { run, machine in machine.finish(record, in: &run) }
             }
         }
@@ -635,7 +696,7 @@ final class RunCoordinator: ObservableObject {
         let environment = AgentLauncher.baseEnvironment()
         let worktrees = run.worktrees.sorted { $0.key < $1.key }
 
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var notes: [String] = []
             var needsApproval: [String] = []
             var pullRequest: String?
@@ -680,6 +741,7 @@ final class RunCoordinator: ObservableObject {
                 }
             }
             DispatchQueue.main.async {
+                guard let self, !self.isClosed else { return }
                 if let failure {
                     self.stop(runID, nodeID, failure)
                 } else if !needsApproval.isEmpty {

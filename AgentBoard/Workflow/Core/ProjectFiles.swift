@@ -181,6 +181,21 @@ enum ComponentDetector {
         return found
     }
 
+    /// An Xcode app's check: its tests on an iPhone simulator of the newest installed iOS when it has a test target
+    /// folder (`<App>Tests`), else a simulator build. The simulator is picked by ID, since a name like "iPhone 15
+    /// Pro" may exist only on an older iOS. The scheme is taken to be the project's name, as Xcode and xcodegen name
+    /// it; Project settings can change the command.
+    static func xcodeChecks(container: String, folders: [String]) -> [NamedValue] {
+        let quote = { (text: String) in "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        let flag = container.hasSuffix(".xcworkspace") ? "-workspace" : "-project"
+        let base = "xcodebuild \(flag) \(quote(container)) -scheme \(quote((container as NSString).deletingPathExtension)) -quiet"
+        guard folders.contains(where: { $0.hasSuffix("Tests") }) else {
+            return [NamedValue(name: "build", value: base + " -destination 'generic/platform=iOS Simulator' build")]
+        }
+        let simulator = #"$(xcrun simctl list devices available | awk '/^-- iOS /{ios=1; next} /^-- /{ios=0} ios && /iPhone/ && match($0, /\([0-9A-F-]{36}\)/) {id=substr($0, RSTART+1, 36)} END{print id}')"#
+        return [NamedValue(name: "test", value: base + " -destination \"platform=iOS Simulator,id=\(simulator)\" test")]
+    }
+
     static func component(at folder: URL, id: String, path: String) -> ProjectComponent? {
         let has = { (name: String) in FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path) }
         let name = folder.lastPathComponent.lowercased()
@@ -218,8 +233,12 @@ enum ComponentDetector {
             return ProjectComponent(id: id, kind: "backend", path: path, stack: "Swift package",
                                     checks: [NamedValue(name: "test", value: "swift test"), NamedValue(name: "build", value: "swift build")])
         }
-        let contents = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-        if contents.contains(where: { $0.hasSuffix(".xcodeproj") || $0.hasSuffix(".xcworkspace") }) || has("Project.swift") {
+        let contents = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted()
+        if let container = contents.first(where: { $0.hasSuffix(".xcworkspace") }) ?? contents.first(where: { $0.hasSuffix(".xcodeproj") }) {
+            return ProjectComponent(id: id, kind: "mobile-ios", path: path, stack: "iOS",
+                                    checks: xcodeChecks(container: container, folders: contents))
+        }
+        if has("Project.swift") {
             return ProjectComponent(id: id, kind: "mobile-ios", path: path, stack: "iOS")
         }
         if has("go.mod") {

@@ -256,7 +256,13 @@ struct SettingsMenu: View {
                 Text("Bypass permissions (no checks)").tag(String?.some("bypassPermissions"))
             }
             Toggle("Own git worktree for each new console", isOn: $board.useWorktrees)
+            Picker("Claude account", selection: $board.claudeConfigDir) {
+                ForEach(ClaudeAccounts.detect()) { account in
+                    Text(account.label).tag(account.folder)
+                }
+            }
             Text("These apply to consoles started from now on")
+            Text("Open consoles keep their Claude account, so their conversations resume.")
             Divider()
             Picker("Spending limit per run", selection: $spending.limits.perRun) {
                 Text("No limit").tag(Double?.none)

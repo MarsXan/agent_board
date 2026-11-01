@@ -474,6 +474,7 @@ struct ItemDetailView: View {
             switch state.status {
             case .running: ProgressView().controlSize(.mini)
             case .queued: Image(systemName: "clock").foregroundStyle(.secondary)
+            case .stopped: Image(systemName: "hand.raised").foregroundStyle(Color(nsColor: Theme.needsYou))
             case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(verdictColor(state.verdict ?? "pass"))
             case .idle: Image(systemName: "circle").foregroundStyle(.tertiary)
             }

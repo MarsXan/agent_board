@@ -12,6 +12,8 @@ protocol TileViewDelegate: AnyObject {
     func tileActivityDidChange(_ tile: TileView, previousStatus: AgentStatus)
     func launchSpec(for tile: TileView) -> AgentLauncher.LaunchSpec
     func tileWillShowMenu(_ tile: TileView, menu: NSMenu)
+    /// The Claude account consoles start in now: a config folder, or "" for the default one.
+    var claudeAccountForNewConsoles: String { get }
 }
 
 /// A view that re-runs `layout()` whenever its size changes.
@@ -40,6 +42,8 @@ final class TileView: FlippedView {
     private(set) var sessionID: UUID
     var role: String?
     var teamID: UUID?
+    /// The Claude account this console runs in (see `ClaudeAccounts.environmentValue`).
+    private(set) var claudeConfigDir: String?
     var teamColor: NSColor? { didSet { header.teamColor = teamColor } }
     private(set) var terminal: LocalProcessTerminalView
     private(set) var status: AgentStatus = .starting
@@ -72,6 +76,7 @@ final class TileView: FlippedView {
         sessionID = record.sessionID
         role = record.role
         teamID = record.teamID
+        claudeConfigDir = record.claudeConfigDir
         terminal = Self.makeTerminal()
         super.init(frame: record.frame)
 
@@ -99,6 +104,7 @@ final class TileView: FlippedView {
         record.worktreeOf = worktreeOf
         record.runID = runID
         record.nodeID = nodeID
+        record.claudeConfigDir = claudeConfigDir
         return record
     }
 
@@ -136,10 +142,10 @@ final class TileView: FlippedView {
     func start() {
         generation += 1
         layoutSubtreeIfNeeded()
-        let spec = delegate?.launchSpec(for: self) ?? AgentLauncher.LaunchSpec(kind: kind, sessionID: sessionID)
+        let spec = delegate?.launchSpec(for: self) ?? AgentLauncher.LaunchSpec(kind: kind, sessionID: sessionID, account: claudeConfigDir)
         terminal.startProcess(executable: AgentLauncher.shell,
                               args: ["-c", AgentLauncher.launchScript(spec)],
-                              environment: AgentLauncher.environment(console: consoleTag, name: name),
+                              environment: AgentLauncher.environment(console: consoleTag, name: name, account: spec.account),
                               currentDirectory: cwd)
         task = ""
         activity = ""
@@ -161,7 +167,11 @@ final class TileView: FlippedView {
         terminal.processDelegate = nil
         stop()
         terminal.removeFromSuperview()
-        if newSession { sessionID = UUID() }
+        // A new session has no conversation to keep, so it moves to the account new consoles use.
+        if newSession {
+            sessionID = UUID()
+            claudeConfigDir = delegate?.claudeAccountForNewConsoles
+        }
         terminal = Self.makeTerminal()
         terminal.processDelegate = self
         addSubview(terminal, positioned: .below, relativeTo: grip)
@@ -381,6 +391,9 @@ final class TileView: FlippedView {
         }
         var tooltip = [displayPath, "\(kind.title) · session \(sessionID.uuidString.lowercased())"]
         if worktreeOf != nil { tooltip.append("Own git worktree") }
+        if kind == .claude {
+            tooltip.append("Claude account: " + (ClaudeAccounts.configFolder(for: claudeConfigDir) as NSString).abbreviatingWithTildeInPath)
+        }
         if let role, !role.isEmpty { tooltip.append("Role: \(role)") }
         header.update(name: name, subtitle: subtitle, tooltip: tooltip.joined(separator: "\n"))
         header.setStatus(status)

@@ -7,7 +7,9 @@ enum RunStatus: String, Codable {
 }
 
 enum NodeStatus: String, Codable {
-    case idle, queued, running, done
+    /// `stopped`: the step ended without a way forward (a timeout, no verdict, its console exited) and waits for
+    /// a person. Unlike `done`, it holds up a wait step it feeds.
+    case idle, queued, running, done, stopped
 }
 
 /// How a person answers a run that is waiting.
@@ -72,6 +74,9 @@ struct NodeRunState: Codable, Equatable {
     var startedAt: Date?
     var nudged = false
     var childRuns: [String] = []
+    /// Why the step stopped, kept so its question can be asked once an earlier one is answered.
+    var stopReason: String?
+    var stopDetail: String?
 }
 
 /// Why a run is waiting for a person.

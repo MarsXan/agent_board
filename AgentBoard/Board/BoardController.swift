@@ -47,6 +47,16 @@ final class BoardController: NSObject, ObservableObject {
     @Published var defaultKind: AgentKind { didSet { scheduleSave() } }
     @Published var permissionMode: String? { didSet { scheduleSave() } }
     @Published var useWorktrees: Bool { didSet { scheduleSave() } }
+    /// The Claude account new consoles (and AgentBoard's own `claude -p` calls) use: a config folder, or "" for
+    /// the default account (~/.claude). Open consoles keep the account they started in.
+    @Published var claudeConfigDir: String {
+        didSet {
+            guard claudeConfigDir != oldValue else { return }
+            ClaudeAccounts.selected = claudeConfigDir
+            Log.info("New consoles use the Claude account in \(ClaudeAccounts.configFolder(for: claudeConfigDir))")
+            scheduleSave()
+        }
+    }
 
     let scrollView = BoardScrollView()
     let canvas = CanvasView(frame: NSRect(x: 0, y: 0, width: canvasSize, height: canvasSize))
@@ -90,6 +100,16 @@ final class BoardController: NSObject, ObservableObject {
         defaultKind = saved?.defaultKind ?? .claude
         permissionMode = saved?.permissionMode
         useWorktrees = saved?.useWorktrees ?? false
+        // A board saved before accounts could be chosen keeps the account AgentBoard was started in, now as a choice,
+        // so it no longer depends on where AgentBoard is opened from.
+        var account = saved?.claudeConfigDir ?? ClaudeAccounts.inheritedFolder() ?? ""
+        if !account.isEmpty, !Self.folderExists(account) {
+            Log.warning("The Claude account folder \(account) is gone; using the default account")
+            startupProblems.append("The Claude account folder \((account as NSString).abbreviatingWithTildeInPath) is gone, so new consoles use the default account (~/.claude). Pick another in the gear menu.")
+            account = ""
+        }
+        claudeConfigDir = account
+        ClaudeAccounts.selected = account
         // Loaded before consoles restore, so workflow consoles can rebuild their launch settings.
         let opened = ProjectWorkspace.open(project)
         workspace = opened
@@ -243,6 +263,7 @@ final class BoardController: NSObject, ObservableObject {
         record.teamID = teamID
         record.role = role
         record.worktreeOf = worktreeOf
+        record.claudeConfigDir = claudeConfigDir
         let tile = addTile(record)
         tile.start()
         refreshTeamFrame(teamID)
@@ -406,9 +427,13 @@ final class BoardController: NSObject, ObservableObject {
         if let active = workspace?.runs.activeRuns.count, active > 0 {
             showToast("\(active) run\(active == 1 ? "" : "s") in \(projectName) pause until you open it again")
         }
+        // The old project's runs stop acting, so a check or merge finishing later can't touch the closed project.
+        workspace?.runs.close()
         projectPath = url.path
         workspace = ProjectWorkspace.open(url.path)
         workspace?.runs.board = self
+        // Runs paused when this project was closed carry on.
+        if restored { workspace?.runs.boardRestored() }
         Log.info("Opened \(url.path)")
         if workspace == nil, let problem = ProjectWorkspace.openFailure { showError(problem) }
         revision += 1
@@ -437,7 +462,8 @@ final class BoardController: NSObject, ObservableObject {
                                     teams: teams,
                                     defaultKind: defaultKind,
                                     permissionMode: permissionMode,
-                                    useWorktrees: useWorktrees))
+                                    useWorktrees: useWorktrees,
+                                    claudeConfigDir: claudeConfigDir))
     }
 
     func shutdown() {
@@ -523,8 +549,11 @@ extension BoardController: TileViewDelegate {
         if tile.runID != nil, let spec = workspace?.runs.launchSpec(for: tile) { return spec }
         return AgentLauncher.LaunchSpec(kind: tile.kind, sessionID: tile.sessionID,
                                  systemPrompt: tile.kind == .claude ? systemPrompt(for: tile) : nil,
-                                 permissionMode: tile.kind == .claude ? permissionMode : nil)
+                                 permissionMode: tile.kind == .claude ? permissionMode : nil,
+                                 account: tile.claudeConfigDir)
     }
+
+    var claudeAccountForNewConsoles: String { claudeConfigDir }
 
     func tileWillShowMenu(_ tile: TileView, menu: NSMenu) {
         addTeamItems(for: tile, to: menu)

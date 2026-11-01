@@ -26,54 +26,90 @@ struct WorkflowMachine {
         return route(from: node.id, arrivals: [record.verdict], in: &run)
     }
 
-    /// A person answered a waiting run.
+    /// A person answered a waiting run. Then the next open question is asked, if there is one.
     func answer(_ answer: HumanAnswer, note: String?, in run: inout RunState) -> [RunEffect] {
         guard run.status == .waiting, let wait = run.waiting else { return [] }
         run.status = .running
         run.waiting = nil
         let trimmedNote = note?.trimmingCharacters(in: .whitespacesAndNewlines)
         let noteText = (trimmedNote?.isEmpty ?? true) ? nil : trimmedNote
+        var effects: [RunEffect]
         if wait.isGate {
             let record = StepRecord(node: wait.node, round: run.node(wait.node).round, verdict: answer.rawValue,
                                     summary: noteText ?? "", output: noteText)
-            return finish(record, in: &run)
-        }
-        // The run stopped at a step with no path forward.
-        switch answer {
-        case .approved:
-            run.log("Continued past \(workflow.node(wait.node).map(title) ?? wait.node)", node: wait.node)
-            return route(from: wait.node, arrivals: [successVerdict(for: wait.node)], in: &run)
-        case .rejected:
-            return cancel(&run, reason: "Cancelled")
-        case .sentBack:
-            run.log("Retrying \(workflow.node(wait.node).map(title) ?? wait.node)", node: wait.node)
-            // Retrying a wait step re-runs the steps that feed it.
-            if workflow.node(wait.node)?.kind == .join {
-                return workflow.incoming(wait.node).flatMap { activate($0.from, from: nil, feedback: noteText, in: &run) }
+            effects = finish(record, in: &run)
+        } else {
+            // The run stopped at a step with no path forward.
+            run.nodes[wait.node]?.stopReason = nil
+            run.nodes[wait.node]?.stopDetail = nil
+            switch answer {
+            case .approved:
+                let verdict = successVerdict(for: wait.node)
+                run.nodes[wait.node]?.status = .done
+                run.nodes[wait.node]?.verdict = verdict
+                run.log("Continued past \(workflow.node(wait.node).map(title) ?? wait.node)", node: wait.node)
+                effects = route(from: wait.node, arrivals: [verdict], in: &run)
+            case .rejected:
+                return cancel(&run, reason: "Cancelled")
+            case .sentBack:
+                run.log("Retrying \(workflow.node(wait.node).map(title) ?? wait.node)", node: wait.node)
+                // Retrying a wait step re-runs the steps that feed it.
+                if workflow.node(wait.node)?.kind == .join {
+                    run.nodes[wait.node]?.status = .done
+                    effects = workflow.incoming(wait.node).flatMap { activate($0.from, from: nil, feedback: noteText, in: &run) }
+                } else {
+                    effects = activate(wait.node, from: nil, feedback: noteText, in: &run)
+                }
             }
-            return activate(wait.node, from: nil, feedback: noteText, in: &run)
         }
+        return effects + nextQuestion(&run)
     }
 
-    /// Stops the run at a step and asks a person (a missing verdict, a timeout, a console that exited).
+    /// Stops the run at a step and asks a person (a missing verdict, a timeout, a console that exited). The step
+    /// stays `stopped` until then, so a wait step it feeds doesn't go on without it. While the run already waits
+    /// for an answer, this question is asked once that one is answered.
     func stop(at node: String, reason: String, detail: String? = nil, in run: inout RunState) -> [RunEffect] {
+        guard !run.status.isFinished else { return [] }
         var state = run.node(node)
-        if state.status != .done { state.status = .done }
+        state.status = .stopped
+        state.stopReason = reason
+        state.stopDetail = detail
         run.nodes[node] = state
+        run.log("Waiting for you: \(reason)", node: node)
+        if run.status == .waiting, let current = run.waiting, current.node != node { return [] }
         run.status = .waiting
         run.waiting = WaitReason(node: node, message: reason, isGate: false, detail: detail)
-        run.log("Waiting for you: \(reason)", node: node)
         return [.waitForPerson(node: node)]
     }
 
     func cancel(_ run: inout RunState, reason: String) -> [RunEffect] {
         run.status = .cancelled
         run.waiting = nil
-        for (id, state) in run.nodes where state.status == .running || state.status == .queued {
+        for (id, state) in run.nodes where [.running, .queued, .stopped].contains(state.status) {
             run.nodes[id]?.status = .done
         }
         run.log(reason)
         return [.finished(.cancelled)]
+    }
+
+    /// Once a question is answered, the next one still open: a step that stopped meanwhile, then a gate a parallel
+    /// branch reached meanwhile.
+    private func nextQuestion(_ run: inout RunState) -> [RunEffect] {
+        guard run.status == .running else { return [] }
+        let nodes = run.nodes.sorted { $0.key < $1.key }
+        if let (id, state) = nodes.first(where: { $0.value.status == .stopped }) {
+            let message = state.stopReason ?? "\(workflow.node(id).map(title) ?? id) stopped"
+            run.status = .waiting
+            run.waiting = WaitReason(node: id, message: message, isGate: false, detail: state.stopDetail)
+            return [.waitForPerson(node: id)]
+        }
+        if let (id, state) = nodes.first(where: { $0.value.status == .running && workflow.node($0.key)?.kind == .human }),
+           let node = workflow.node(id) {
+            run.status = .waiting
+            run.waiting = WaitReason(node: id, message: node.ask ?? "\(title(node)): waiting for you", isGate: true, detail: state.feedback)
+            return [.waitForPerson(node: id)]
+        }
+        return []
     }
 
     // MARK: Routing
@@ -117,7 +153,8 @@ struct WorkflowMachine {
         if node.kind == .join {
             if let source { run.arrivals[nodeID, default: [:]][source] = run.node(source).verdict ?? "pass" }
             let sources = Set(workflow.incoming(nodeID).map(\.from))
-            let stillRunning = sources.contains { run.node($0).status == .running || run.node($0).status == .queued }
+            // A source that stopped holds the wait too, until a person decides about it.
+            let stillRunning = sources.contains { [.running, .queued, .stopped].contains(run.node($0).status) }
             guard !stillRunning, let arrived = run.arrivals[nodeID], !arrived.isEmpty else { return [] }
             run.arrivals[nodeID] = nil
             state.round += 1
@@ -135,6 +172,8 @@ struct WorkflowMachine {
         state.feedback = feedback
         state.startedAt = Date()
         state.nudged = false
+        state.stopReason = nil
+        state.stopDetail = nil
         run.nodes[nodeID] = state
 
         switch node.kind {
@@ -149,9 +188,11 @@ struct WorkflowMachine {
         case .workflow:
             return [.startChildren(node: nodeID)]
         case .human:
+            run.log("Waiting for you at \(title(node))", node: nodeID)
+            // Reached by a parallel branch while the run waits for another answer: asked after that one.
+            guard run.status != .waiting else { return [] }
             run.status = .waiting
             run.waiting = WaitReason(node: nodeID, message: node.ask ?? "\(title(node)): waiting for you", isGate: true, detail: feedback)
-            run.log("Waiting for you at \(title(node))", node: nodeID)
             return [.waitForPerson(node: nodeID)]
         case .end:
             state.status = .done
