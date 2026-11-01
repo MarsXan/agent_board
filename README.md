@@ -225,6 +225,11 @@ made) and `end`.
   The idea workflow builds three items at a time, each starting once the items it depends on are merged. When nothing
   can start any more (an item it depends on failed), the backlog step ends and names what's blocked.
 - Built-in workflows and agents you haven't edited are updated when you open a project, and a toast lists them.
+- A new run worktree starts with your checkout's dependency folders (`node_modules`, also in workspace packages,
+  `Pods`, `.dart_tool`, `.build`, `.gradle`, `vendor/bundle`) as APFS clones: no time or disk space until a file
+  changes, and your checkout is never touched. Install checks (named install, setup, deps…, or running `npm ci`,
+  `pod install`, `flutter pub get` and the like) are skipped while the lockfiles they install from haven't changed
+  since they last succeeded in that worktree; the check output says so.
 - Runs survive a relaunch: the consoles resume their sessions and the steps carry on, with their timeouts set again.
 - Opening another project folder pauses this project's runs where they are; a check or merge that finishes meanwhile
   is done again when you open the project again, and consoles that finished unheard are asked to report again.

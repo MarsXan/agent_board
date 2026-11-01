@@ -663,10 +663,20 @@ final class RunCoordinator: ObservableObject {
         guard let run = run(runID) else { throw WorkflowError("The run is gone") }
         if let existing = run.worktrees[repo], FileManager.default.fileExists(atPath: existing) { return existing }
         let path = WorktreeSweep.defaultRoot + "/\((repo as NSString).lastPathComponent)/\(runID)"
+        let isNew = !FileManager.default.fileExists(atPath: path)
         let made = try RunGit.worktree(repo: repo, branch: run.branch, base: workspace.config.main, at: path)
+        // Dependencies come along from your checkout (as clones), so agents and checks don't start from nothing.
+        let realRepo = URL(fileURLWithPath: repo).resolvingSymlinksInPath().path
+        let componentPaths = workspace.config.components.compactMap { component -> String? in
+            let folder = workspace.root.appendingPathComponent(component.path).standardizedFileURL.resolvingSymlinksInPath().path
+            guard folder == realRepo || folder.hasPrefix(realRepo + "/") else { return nil }
+            return String(folder.dropFirst(realRepo.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        }
+        let primed = isNew ? WarmWorktree.prime(made, from: repo, componentPaths: componentPaths) : []
         update(runID) {
             $0.worktrees[repo] = made
             $0.log("Working on branch \(run.branch) in \(made)")
+            if !primed.isEmpty { $0.log("Brought \(primed.joined(separator: ", ")) over from your checkout") }
         }
         return made
     }
@@ -675,16 +685,16 @@ final class RunCoordinator: ObservableObject {
 
     private func runCheck(_ runID: String, _ nodeID: String) {
         guard let run = run(runID), let node = workspace.workflow(run.workflowID)?.node(nodeID) else { return }
-        var commands: [(directory: String, command: String)] = []
+        var checks: [(directory: String, name: String, command: String)] = []
         do {
             if !node.run.isEmpty {
                 let directory = try workdir(for: node, runID: runID)
-                commands = node.run.map { (directory, $0) }
+                checks = node.run.map { (directory, "", $0) }
             } else {
                 let components = workspace.config.component(node.component).map { [$0] } ?? workspace.config.components
                 for component in components where !component.checks.isEmpty {
                     let directory = try workdir(for: WorkflowNode(id: nodeID, kind: .check, component: component.id), runID: runID)
-                    commands += component.checks.map { (directory, $0.value) }
+                    checks += component.checks.map { (directory, $0.name, $0.value) }
                 }
             }
         } catch {
@@ -696,23 +706,33 @@ final class RunCoordinator: ObservableObject {
         let packBins = KnowledgePacks.binFolders(workspace.config.packs.map(\.value))
         environment["PATH"] = KnowledgePacks.path(environment["PATH"], adding: packBins)
         let shell = AgentLauncher.shell
+        // Installs whose lockfiles haven't changed since they last succeeded here are left out.
+        let plan = WarmWorktree.plan(checks, installed: self.run(runID)?.installed ?? [:])
+        let commands = plan.commands
         // With nothing to run, the step passes, but says so instead of claiming checks passed.
-        if commands.isEmpty {
+        if checks.isEmpty {
             Log.warning("Run \(runID): \(nodeID) has no check commands, so nothing ran")
         }
-        let summary = commands.isEmpty ? "Nothing ran: no check commands are set for this step or its components (Project settings)" : nil
+        let summary = checks.isEmpty ? "Nothing ran: no check commands are set for this step or its components (Project settings)" : nil
         // A step that ran every component's checks vouches for the commits it ran on, so the merge needn't run them
         // again unless the code changes.
-        let coversAll = node.run.isEmpty && node.component == nil && !commands.isEmpty
+        let coversAll = node.run.isEmpty && node.component == nil && !checks.isEmpty
         let worktrees = self.run(runID)?.worktrees ?? [:]
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = CheckRunner.run(commands, shell: shell, environment: environment)
             let heads = coversAll && result.passed ? worktrees.compactMapValues { RunGit.head($0) } : [:]
+            let installs = WarmWorktree.passedInstalls(plan, completed: result.completed)
+            let output = (plan.skipped + [result.output]).filter { !$0.isEmpty }.joined(separator: "\n\n")
             DispatchQueue.main.async {
                 guard let self, !self.isClosed else { return }
-                if !heads.isEmpty { self.update(runID) { $0.checkedCommits = ($0.checkedCommits ?? [:]).merging(heads) { $1 } } }
+                if !heads.isEmpty || !installs.isEmpty {
+                    self.update(runID) {
+                        if !heads.isEmpty { $0.checkedCommits = ($0.checkedCommits ?? [:]).merging(heads) { $1 } }
+                        if !installs.isEmpty { $0.installed = ($0.installed ?? [:]).merging(installs) { $1 } }
+                    }
+                }
                 let record = StepRecord(node: nodeID, round: round, verdict: result.passed ? "pass" : "fail",
-                                        summary: summary ?? (result.passed ? "Checks passed" : "Checks failed"), output: result.output)
+                                        summary: summary ?? (result.passed ? "Checks passed" : "Checks failed"), output: output)
                 self.mutate(runID) { run, machine in machine.finish(record, in: &run) }
             }
         }
@@ -746,6 +766,7 @@ final class RunCoordinator: ObservableObject {
         // merge after it stopped takes that on.
         let checks = merging && !run.mergeApproved ? mergeChecks(for: run, item: item) : []
         let checked = run.checkedCommits ?? [:]
+        let installed = run.installed ?? [:]
         let message = "\(title)\n\nAgentBoard run \(runID)"
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -756,6 +777,7 @@ final class RunCoordinator: ObservableObject {
             var failure: String?
             var checkFailure: String?
             var passedAt: [String: String] = [:]
+            var passedInstalls: [String: String] = [:]
             let ghAvailable = ProcessRunner.run("/usr/bin/env", ["gh", "--version"], environment: environment).succeeded
             var toLand: [(repo: String, worktree: String, name: String, pullRequest: Bool)] = []
             for (repo, worktree) in worktrees {
@@ -804,15 +826,19 @@ final class RunCoordinator: ObservableObject {
             if failure == nil, conflicts.isEmpty, needsApproval.isEmpty, !toLand.isEmpty {
                 let heads = Dictionary(uniqueKeysWithValues: toLand.map { ($0.repo, RunGit.head($0.worktree) ?? "") })
                 let stale = Set(heads.filter { checked[$0.key] != $0.value }.keys)
-                let commands = checks.filter { stale.contains($0.repo) }.map { (directory: $0.directory, command: $0.command) }
-                if !commands.isEmpty {
-                    let result = CheckRunner.run(commands, shell: shell, environment: environment)
+                let plan = WarmWorktree.plan(checks.filter { stale.contains($0.repo) }.map { ($0.directory, $0.name, $0.command) },
+                                             installed: installed)
+                if !plan.commands.isEmpty {
+                    let result = CheckRunner.run(plan.commands, shell: shell, environment: environment)
+                    passedInstalls = WarmWorktree.passedInstalls(plan, completed: result.completed)
                     if result.passed {
                         passedAt = heads
                         notes.append("Checks passed on what lands")
                     } else {
-                        checkFailure = result.output
+                        checkFailure = (plan.skipped + [result.output]).joined(separator: "\n\n")
                     }
+                } else if !plan.skipped.isEmpty {
+                    passedAt = heads
                 }
             }
             if failure == nil, conflicts.isEmpty, needsApproval.isEmpty, checkFailure == nil {
@@ -836,6 +862,7 @@ final class RunCoordinator: ObservableObject {
             DispatchQueue.main.async {
                 guard let self, !self.isClosed else { return }
                 if merging { self.mergeFinished(repositories) }
+                if !passedInstalls.isEmpty { self.update(runID) { $0.installed = ($0.installed ?? [:]).merging(passedInstalls) { $1 } } }
                 if let failure {
                     self.stop(runID, nodeID, failure)
                 } else if !needsApproval.isEmpty {
@@ -892,16 +919,16 @@ final class RunCoordinator: ObservableObject {
     /// The commands a merge runs to check what lands: the checks of the components the item touches (every
     /// component when it names none), in the run's worktree of each one's repository. Repositories the run didn't
     /// change aren't checked.
-    private func mergeChecks(for run: RunState, item: WorkItem) -> [(repo: String, directory: String, command: String)] {
+    private func mergeChecks(for run: RunState, item: WorkItem) -> [(repo: String, directory: String, name: String, command: String)] {
         let config = workspace.config
         let touched = item.components.compactMap(config.component)
-        var list: [(repo: String, directory: String, command: String)] = []
+        var list: [(repo: String, directory: String, name: String, command: String)] = []
         for component in (touched.isEmpty ? config.components : touched) where !component.checks.isEmpty {
             let folder = workspace.root.appendingPathComponent(component.path).standardizedFileURL.resolvingSymlinksInPath().path
             guard let repo = RunGit.repositoryRoot(of: folder), let worktree = run.worktrees[repo] else { continue }
             let realRepo = URL(fileURLWithPath: repo).resolvingSymlinksInPath().path
             let relative = folder.hasPrefix(realRepo) ? String(folder.dropFirst(realRepo.count)) : ""
-            list += component.checks.map { (repo, worktree + relative, $0.value) }
+            list += component.checks.map { (repo, worktree + relative, $0.name, $0.value) }
         }
         return list
     }

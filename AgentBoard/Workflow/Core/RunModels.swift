@@ -131,6 +131,9 @@ struct RunState: Codable, Equatable, Identifiable {
     /// Repository → the commit at which every check this run needs last passed, so a merge re-runs them only when
     /// the code has changed since (main was merged in, or someone committed after the checks).
     var checkedCommits: [String: String]?
+    /// Install commands that succeeded in this run's worktrees, with the fingerprint of their lockfiles then, so they
+    /// aren't run again until a lockfile changes.
+    var installed: [String: String]?
 
     /// Waiting at a step, or held for spending: either way it needs a person.
     var needsPerson: Bool { status == .waiting || (hold != nil && !status.isFinished) }

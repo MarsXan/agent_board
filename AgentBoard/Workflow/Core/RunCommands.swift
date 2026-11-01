@@ -303,22 +303,24 @@ enum CheckRunner {
     struct Result {
         var passed: Bool
         var output: String
+        /// How many commands, from the first, passed.
+        var completed = 0
     }
 
     static func run(_ commands: [(directory: String, command: String)], shell: String, environment: [String: String],
                     timeout: TimeInterval = 1_200) -> Result {
         guard !commands.isEmpty else { return Result(passed: true, output: "No checks are configured for this project.") }
         var log: [String] = []
-        for (directory, command) in commands {
+        for (index, (directory, command)) in commands.enumerated() {
             let result = ProcessRunner.run(shell, ["-c", command], in: directory, environment: environment, timeout: timeout)
             let output = String(result.combined.suffix(3_000))
             log.append("$ \(command)  (in \(directory))\n\(output)")
             if !result.succeeded {
                 log.append("Exit status \(result.status)")
-                return Result(passed: false, output: log.joined(separator: "\n\n"))
+                return Result(passed: false, output: log.joined(separator: "\n\n"), completed: index)
             }
         }
-        return Result(passed: true, output: log.joined(separator: "\n\n"))
+        return Result(passed: true, output: log.joined(separator: "\n\n"), completed: commands.count)
     }
 }
 
