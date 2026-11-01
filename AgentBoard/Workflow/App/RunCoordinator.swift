@@ -145,6 +145,8 @@ final class RunCoordinator: ObservableObject {
             unconfirmed[tile.id] = nil
         case "stop":
             stepEnded(runID, nodeID, tile: tile)
+        case "stop_failure":
+            stepFailed(runID, nodeID, tile: tile, error: event.detail)
         case "session_end", "exited":
             guard let run = run(runID), run.node(nodeID).status == .running, run.node(nodeID).tileID == tile.id else { return }
             let name = title(of: nodeID, in: run)
@@ -549,6 +551,10 @@ final class RunCoordinator: ObservableObject {
         if spending.overDailyLimit {
             return SpendingHold(message: "AgentBoard reached today's spending limit (\(spending.todaySummary))", daily: true)
         }
+        if let board, run.planOverride.map({ $0 <= Date() }) ?? true,
+           let (message, until) = spending.planHold(account: board.currentAccountFolder) {
+            return SpendingHold(message: message, daily: false, until: until)
+        }
         return nil
     }
 
@@ -560,8 +566,14 @@ final class RunCoordinator: ObservableObject {
             $0.log("Paused: \(hold.message)")
         }
         Log.warning("Run \(runID) paused: \(hold.message)")
-        for state in run.nodes.values where state.status == .running {
-            if let id = state.tileID, let tile = board?.tile(id: id) { tile.pause() }
+        if let until = hold.until {
+            // A usage limit: steps already working finish (stopping them would waste their work), no new step
+            // starts, and the run carries on once the limit resets.
+            liftPlanHolds(at: until)
+        } else {
+            for state in run.nodes.values where state.status == .running {
+                if let id = state.tileID, let tile = board?.tile(id: id) { tile.pause() }
+            }
         }
         board?.runsChanged()
         if let item = workspace.item(run.itemID) { board?.runNeedsYou(run: run, item: item, message: hold.message) }
@@ -579,8 +591,73 @@ final class RunCoordinator: ObservableObject {
         for run in activeRuns where run.hold != nil && spendingHold(for: run) == nil { resume(run.id) }
     }
 
+    /// Plan usage or the plan limit changed: runs past the limit hold new steps; held runs that are clear carry on.
+    func planUsageChanged() {
+        for run in activeRuns {
+            if run.hold == nil {
+                if let hold = spendingHold(for: run), hold.until != nil { self.hold(run.id, hold) }
+            } else if run.hold?.until != nil, spendingHold(for: run) == nil {
+                resume(run.id)
+            }
+        }
+    }
+
+    /// At `date` (a limit's reset), runs held for it carry on.
+    private func liftPlanHolds(at date: Date) {
+        let delay = max(5, date.timeIntervalSinceNow + 30)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, !self.isClosed else { return }
+            for run in self.activeRuns where (run.hold?.until).map({ $0 <= Date() }) ?? false {
+                // Usage reported before the reset is out of date now; resume() checks the limits again.
+                self.update(run.id) { $0.hold?.until = nil }
+                self.resume(run.id)
+            }
+        }
+    }
+
+    /// A step's turn ended on an API error. A usage limit holds the run until it resets, and then the step picks
+    /// up where it was; a passing error (an overloaded API) is retried a few times; anything else needs you.
+    private func stepFailed(_ runID: String, _ nodeID: String, tile: TileView, error: String) {
+        guard let run = run(runID), run.node(nodeID).status == .running, run.node(nodeID).tileID == tile.id else { return }
+        let message = HookBridge.shared.lastMessage(console: tile.consoleTag) ?? error
+        let stepTitle = title(of: nodeID, in: run)
+        Log.warning("Run \(runID): \(stepTitle) ended on an API error (\(error)): \(message)")
+        switch APIFailure.kind(of: error) {
+        case .limit:
+            let until = APIFailure.resetTime(in: message, after: Date())
+                ?? board.flatMap { $0.spending.usage[$0.currentAccountFolder]?.over(0)?.window.resetsAt }
+                ?? Date().addingTimeInterval(30 * 60)
+            let formatter = DateFormatter()
+            formatter.timeStyle = .short
+            formatter.dateStyle = Calendar.current.isDateInToday(until) ? .none : .short
+            update(runID) { $0.log("\(stepTitle) hit Claude's usage limit: \(message)", node: nodeID) }
+            hold(runID, SpendingHold(message: "\(stepTitle) hit Claude's usage limit; the run carries on after it resets, at \(formatter.string(from: until))",
+                                     daily: false, until: until))
+        case .transient:
+            let attempt = (run.node(nodeID).apiRetries ?? 0) + 1
+            guard attempt <= 3 else {
+                stop(runID, nodeID, "\(stepTitle) kept failing on Claude's side: \(message)")
+                return
+            }
+            update(runID) {
+                $0.nodes[nodeID]?.apiRetries = attempt
+                $0.log("\(stepTitle) hit an API error (\(message)); trying again in \(attempt) minute\(attempt == 1 ? "" : "s")", node: nodeID)
+            }
+            let round = run.node(nodeID).round
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(attempt) * 60) { [weak self, weak tile] in
+                guard let self, !self.isClosed, let tile, let run = self.run(runID), run.hold == nil,
+                      run.node(nodeID).status == .running, run.node(nodeID).round == round else { return }
+                self.deliver(StepPrompt.resume(taskFile: self.taskFile(runID, nodeID, round: round).path,
+                                               because: "Your last turn ended on an API error"), to: tile)
+            }
+        case .needsPerson:
+            stop(runID, nodeID, "\(stepTitle) couldn't go on: \(message)")
+        }
+    }
+
     /// What "continue" does for a held run, as a button title.
     func continueTitle(for run: RunState) -> String {
+        if run.hold?.until != nil { return "Continue Anyway" }
         guard let spending = board?.spending else { return "Continue" }
         if let limit = limit(of: run), (run.spent ?? 0) >= limit {
             return "Allow \(Spending.dollars(spending.limits.perRun ?? limit)) More"
@@ -594,7 +671,12 @@ final class RunCoordinator: ObservableObject {
     /// Lets a held run spend again: another run limit from what it has spent, and one more daily limit today
     /// if that was reached. Other runs held only by today's limit carry on too.
     func continueSpending(_ runID: String) {
-        guard let run = run(runID), run.hold != nil, let spending = board?.spending else { return }
+        guard let run = run(runID), let current = run.hold, let spending = board?.spending else { return }
+        // Past a plan limit: the person takes the risk until the limit resets.
+        if let until = current.until {
+            update(runID) { $0.planOverride = until }
+            Log.info("Run \(runID) carries on past the plan limit until \(until)")
+        }
         let spent = run.spent ?? 0
         if let limit = limit(of: run), spent >= limit {
             let allowance = spent + (spending.limits.perRun ?? limit)
@@ -611,6 +693,7 @@ final class RunCoordinator: ObservableObject {
         guard let run = run(runID), run.hold != nil else { return }
         if let hold = spendingHold(for: run) {
             update(runID) { $0.hold = hold }
+            if let until = hold.until { liftPlanHolds(at: until) }
             return
         }
         update(runID) {

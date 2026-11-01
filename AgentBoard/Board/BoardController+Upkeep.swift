@@ -13,6 +13,16 @@ extension BoardController {
         workspace?.runs.spent(spent, by: tile)
     }
 
+    /// A Claude console's status line reported its account's plan usage.
+    func limitsReported(_ event: HookEvent) {
+        guard let usage = PlanUsage(report: event.detail) else { return }
+        let account = ClaudeAccounts.configFolder(for: tile(id: event.tileID)?.claudeConfigDir)
+        spending.reportUsage(usage, account: account)
+    }
+
+    /// The account run consoles start in, as plan usage is kept by.
+    var currentAccountFolder: String { ClaudeAccounts.configFolder(for: claudeConfigDir) }
+
     /// Spending went past today's limit: runs pause before their next agent step, and you hear about it once.
     func dailyLimitReached() {
         let limit = spending.dailyAllowance.map(Spending.dollars) ?? "today's limit"

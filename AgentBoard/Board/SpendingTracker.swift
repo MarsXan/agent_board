@@ -6,7 +6,13 @@ final class SpendingTracker: ObservableObject {
     private struct Saved: Codable {
         var limits: SpendingLimits
         var ledger: SpendLedger
+        /// Percent of a plan limit at which runs stop starting steps; 0 is off, missing is the standard 90.
+        var planLimitPercent: Double?
+        /// Account folder → its last reported plan usage.
+        var usage: [String: PlanUsage]?
     }
+
+    static let planLimitChoices: [Double] = [80, 90, 95]
 
     @Published var limits: SpendingLimits {
         didSet {
@@ -18,6 +24,19 @@ final class SpendingTracker: ObservableObject {
         }
     }
     @Published private(set) var ledger: SpendLedger
+    /// Percent of a plan usage limit (5-hour or 7-day) at which runs stop starting agent steps; nil is off.
+    @Published var planLimit: Double? {
+        didSet {
+            guard planLimit != oldValue else { return }
+            Log.info("Plan limit: \(planLimit.map { "\(Int($0))%" } ?? "off")")
+            save()
+            onUsageChanged?()
+        }
+    }
+    /// Account folder → its last reported plan usage.
+    @Published private(set) var usage: [String: PlanUsage] = [:]
+    /// Called when plan usage or the plan limit changes, so runs can pause or carry on.
+    var onUsageChanged: (() -> Void)?
     /// Called when spending crosses today's limit (once, until the limit is raised).
     var onDailyLimitReached: (() -> Void)?
     /// Called when a person changes the limits, so held runs that now fit can carry on.
@@ -39,9 +58,12 @@ final class SpendingTracker: ObservableObject {
             limits = saved.limits
             ledger = saved.ledger
             ledger.roll(to: Date())
+            planLimit = saved.planLimitPercent.map { $0 > 0 ? $0 : nil } ?? 90
+            usage = saved.usage ?? [:]
         } else {
             limits = .standard
             ledger = SpendLedger()
+            planLimit = 90
         }
         if overDailyLimit { warnedDay = ledger.day }
     }
@@ -71,6 +93,33 @@ final class SpendingTracker: ObservableObject {
         ledger.add(amount)
         Log.info("\(what) cost \(Spending.dollars(amount)); \(todaySummary)")
         changed()
+    }
+
+    /// A console's status line reported its account's plan usage.
+    func reportUsage(_ report: PlanUsage, account: String) {
+        guard usage[account] != report else { return }
+        let wasOver = planLimit.flatMap { usage[account]?.over($0) } != nil
+        usage[account] = report
+        let isOver = planLimit.flatMap { report.over($0) } != nil
+        if isOver != wasOver { Log.info("Plan usage of \(account): \(report.summary())") }
+        scheduleSave()
+        onUsageChanged?()
+    }
+
+    /// Why runs in this account shouldn't start agent steps now, and when that ends; nil when they can.
+    func planHold(account: String, at date: Date = Date()) -> (message: String, until: Date)? {
+        guard let planLimit, let (name, window) = usage[account]?.over(planLimit, at: date) else { return nil }
+        let formatter = DateFormatter()
+        formatter.timeStyle = .short
+        formatter.dateStyle = Calendar.current.isDate(window.resetsAt, inSameDayAs: date) ? .none : .medium
+        return ("Claude's \(name) limit is \(Int(window.percent.rounded()))% used, past your \(Int(planLimit))% line; it resets at \(formatter.string(from: window.resetsAt))",
+                window.resetsAt)
+    }
+
+    /// "Plan: 5-hour 23% · 7-day 53%" for an account, when it reported any.
+    func usageSummary(account: String) -> String? {
+        guard let summary = usage[account]?.summary(), !summary.isEmpty else { return nil }
+        return "Plan: " + summary
     }
 
     /// Lets today go one more daily limit further.
@@ -108,7 +157,7 @@ final class SpendingTracker: ObservableObject {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        let saved = Saved(limits: limits, ledger: ledger)
+        let saved = Saved(limits: limits, ledger: ledger, planLimitPercent: planLimit ?? 0, usage: usage)
         Log.attempt("Couldn't save spending to \(url.path)") {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try encoder.encode(saved).write(to: url, options: .atomic)

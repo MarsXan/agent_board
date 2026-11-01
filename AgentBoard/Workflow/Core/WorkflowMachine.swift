@@ -174,6 +174,7 @@ struct WorkflowMachine {
         state.nudged = false
         state.stopReason = nil
         state.stopDetail = nil
+        state.apiRetries = nil
         run.nodes[nodeID] = state
 
         switch node.kind {

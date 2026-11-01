@@ -36,6 +36,8 @@ final class HookBridge {
         ("PostToolUse", "tool_done", nil, true),
         ("Notification", "notification", "message", false),
         ("Stop", "stop", "last_assistant_message", false),
+        // Runs instead of Stop when a turn ends on an API error (a usage limit, an overloaded API, an expired login).
+        ("StopFailure", "stop_failure", "error", false),
         ("SessionEnd", "session_end", "reason", false),
     ]
 
@@ -46,8 +48,9 @@ final class HookBridge {
     # It appends "<console>\\t<event>\\t<field value>" to the app's event log.
     payload=$(cat)
     [ -n "$AGENTBOARD_EVENTS" ] && [ -n "$AGENTBOARD_CONSOLE" ] || exit 0
-    # Keep the whole Stop payload: workflow steps read their verdict from Claude's final message.
-    if [ "$1" = "stop" ] && [ -n "$AGENTBOARD_RESULTS" ]; then
+    # Keep the whole Stop payload: workflow steps read their verdict from Claude's final message. A StopFailure's
+    # holds the error text instead ("You've hit your limit · resets 5:30pm").
+    if { [ "$1" = "stop" ] || [ "$1" = "stop_failure" ]; } && [ -n "$AGENTBOARD_RESULTS" ]; then
       printf '%s' "$payload" > "$AGENTBOARD_RESULTS/$(printf '%s' "$AGENTBOARD_CONSOLE" | tr '/' '_').json" 2>/dev/null
     fi
     detail=""
@@ -75,6 +78,17 @@ final class HookBridge {
         if [ "$(cat "$last" 2>/dev/null)" != "$session $cost" ]; then
           printf '%s' "$session $cost" > "$last" 2>/dev/null
           printf '%s\\tcost\\t%s %s\\n' "$AGENTBOARD_CONSOLE" "$session" "$cost" >> "$AGENTBOARD_EVENTS" 2>/dev/null
+        fi
+      fi
+      # The plan's usage limits, on subscriptions: "<5-hour %> <resets at> <7-day %> <resets at>".
+      five=$(field rate_limits.five_hour.used_percentage)
+      week=$(field rate_limits.seven_day.used_percentage)
+      if [ -n "$five$week" ]; then
+        limits="${five:--} $(field rate_limits.five_hour.resets_at | grep . || echo -) ${week:--} $(field rate_limits.seven_day.resets_at | grep . || echo -)"
+        known="$AGENTBOARD_RESULTS/$(printf '%s' "$AGENTBOARD_CONSOLE" | tr '/' '_').limits"
+        if [ "$(cat "$known" 2>/dev/null)" != "$limits" ]; then
+          printf '%s' "$limits" > "$known" 2>/dev/null
+          printf '%s\\tlimits\\t%s\\n' "$AGENTBOARD_CONSOLE" "$limits" >> "$AGENTBOARD_EVENTS" 2>/dev/null
         fi
       fi
     fi

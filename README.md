@@ -91,6 +91,16 @@ On a Claude subscription this is what the usage would cost, not what you pay.
 
 Your own Claude status line still shows: AgentBoard's status line records the cost, then runs yours.
 
+### Plan usage limits
+
+On a Claude subscription, the status line also reports how much of the 5-hour and 7-day usage limits is used, and the
+gear menu shows it. Past **Hold runs at plan usage** (90% by default; 80%, 95% or never), runs start no new agent
+step: steps already working finish, and the run carries on by itself once the limit resets. **Continue Anyway**, on
+the item, starts them now. A step that hits the limit mid-turn ("You've hit your limit · resets 5:30pm") holds its run
+until that time and then picks up where it was. Other API errors that end a turn are handled too: an overloaded or
+failing API is retried up to three times, a minute apart and then longer, and an expired login, a billing problem or
+a refused request stops the run with Claude's message.
+
 ## Workflows
 
 ### Quick start

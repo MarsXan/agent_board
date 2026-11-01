@@ -232,6 +232,11 @@ final class TileView: FlippedView {
         case "stop":
             activity = event.detail
             setStatus(isFocused && NSApp.isActive ? .idle : .done)
+        case "stop_failure":
+            // The turn ended on an API error; the error text is in the saved payload.
+            let message = HookBridge.shared.lastMessage(console: consoleTag) ?? event.detail
+            activity = message
+            setStatus(APIFailure.kind(of: event.detail) == .needsPerson ? .needsYou : .done)
         case "session_end", "exited":
             activity = ""
             setStatus(.exited)

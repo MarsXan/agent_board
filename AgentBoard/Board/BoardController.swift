@@ -140,6 +140,7 @@ final class BoardController: NSObject, ObservableObject {
             guard let self else { return }
             // Spending counts whichever launch of the console reported it.
             if event.name == "cost" { return self.costReported(event) }
+            if event.name == "limits" { return self.limitsReported(event) }
             guard let tile = self.tiles.first(where: { $0.id == event.tileID }) else { return }
             tile.apply(event)
             if tile.runID != nil { self.workspace?.runs.consoleEvent(event, tile: tile) }
@@ -152,6 +153,7 @@ final class BoardController: NSObject, ObservableObject {
         voice.onError = { [weak self] message in self?.showToast(message) }
         spending.onDailyLimitReached = { [weak self] in self?.dailyLimitReached() }
         spending.onLimitsChanged = { [weak self] in self?.workspace?.runs.spendingLimitsChanged() }
+        spending.onUsageChanged = { [weak self] in self?.workspace?.runs.planUsageChanged() }
         NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
             guard let self else { return event }
             return self.handleKey(event)

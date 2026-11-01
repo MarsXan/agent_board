@@ -16,6 +16,8 @@ struct SpendingLimits: Codable, Equatable {
 struct SpendingHold: Codable, Equatable {
     var message: String
     var daily: Bool
+    /// For a hold on the plan's usage limit: when the limit resets and the run carries on by itself.
+    var until: Date?
 }
 
 /// What AgentBoard's Claude sessions cost, as Claude Code estimates it: the `cost.total_cost_usd` its status line

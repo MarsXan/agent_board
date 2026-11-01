@@ -430,10 +430,13 @@ struct ItemDetailView: View {
 
     private func spendingHold(_ run: RunState, _ hold: SpendingHold) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("Paused for spending", systemImage: "dollarsign.circle.fill")
+            Label(hold.until == nil ? "Paused for spending" : "Waiting for Claude's usage limit",
+                  systemImage: hold.until == nil ? "dollarsign.circle.fill" : "hourglass")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Color(nsColor: Theme.needsYou))
-            Text(hold.message + ". Steps that were working are interrupted, and no new step starts until you allow more.")
+            Text(hold.message + (hold.until == nil
+                    ? ". Steps that were working are interrupted, and no new step starts until you allow more."
+                    : ". Steps already working finish; no new step starts until then. Continue Anyway starts them now."))
                 .font(.system(size: 12)).textSelection(.enabled)
             HStack {
                 // No Return shortcut: allowing more spending takes a deliberate click.

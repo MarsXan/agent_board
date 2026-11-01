@@ -79,6 +79,8 @@ struct NodeRunState: Codable, Equatable {
     /// Why the step stopped, kept so its question can be asked once an earlier one is answered.
     var stopReason: String?
     var stopDetail: String?
+    /// Times this round was retried after a passing API error (an overloaded API).
+    var apiRetries: Int?
 }
 
 /// Why a run is waiting for a person.
@@ -134,6 +136,8 @@ struct RunState: Codable, Equatable, Identifiable {
     /// Install commands that succeeded in this run's worktrees, with the fingerprint of their lockfiles then, so they
     /// aren't run again until a lockfile changes.
     var installed: [String: String]?
+    /// A person chose to carry on past the plan's usage limit; it isn't checked for this run until then.
+    var planOverride: Date?
 
     /// Waiting at a step, or held for spending: either way it needs a person.
     var needsPerson: Bool { status == .waiting || (hold != nil && !status.isFinished) }

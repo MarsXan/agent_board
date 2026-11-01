@@ -276,6 +276,12 @@ struct SettingsMenu: View {
                 Button("Raise Today's Limit by \(Spending.dollars(perDay))", action: spending.raiseToday)
             }
             Text(spending.todaySummary + " (Claude's estimate)")
+            Divider()
+            Picker("Hold runs at plan usage", selection: $spending.planLimit) {
+                Text("Never").tag(Double?.none)
+                ForEach(SpendingTracker.planLimitChoices, id: \.self) { Text("\(Int($0))%").tag(Double?.some($0)) }
+            }
+            Text(spending.usageSummary(account: board.currentAccountFolder) ?? "Plan usage shows once a Claude console is open")
         } label: {
             Image(systemName: "gearshape")
         }
