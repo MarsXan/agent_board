@@ -227,13 +227,17 @@ final class RunCoordinator: ObservableObject {
         let components = KnowledgePacks.components(of: node, item: item, in: config)
         let pluginDirs = KnowledgePacks.folders(role: role, components: components, in: config).map(\.value)
         let stepTitle = WorkflowMachine(workflow: workflow, roles: workspace.roles).title(node)
+        // Without the account's plugins and MCP servers, unless the project keeps some: faster, smaller context.
+        let lean = AgentLauncher.lean(account: tile.claudeConfigDir, keepPlugins: config.agentPlugins, keepMCP: config.agentMCP,
+                                      project: workspace.root.path)
         return AgentLauncher.LaunchSpec(
             kind: .claude, sessionID: tile.sessionID,
             systemPrompt: StepPrompt.identity(stepTitle: stepTitle, item: item, workflow: workflow),
             permissionMode: node.settings.permission ?? role?.permission ?? config.defaults.permission,
             model: model, effort: effort,
             agentsJSON: agentsJSON, agentName: role?.name, pluginDirs: pluginDirs,
-            pathAdditions: KnowledgePacks.binFolders(pluginDirs), addDirs: [folder(runID).path], account: tile.claudeConfigDir)
+            pathAdditions: KnowledgePacks.binFolders(pluginDirs), addDirs: [folder(runID).path], account: tile.claudeConfigDir,
+            settings: lean.settings, strictMCP: lean.strictMCP, mcpConfig: lean.mcpConfig)
     }
 
     // MARK: Changing runs

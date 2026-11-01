@@ -266,6 +266,12 @@ made) and `end`.
   keeps a worktree that has uncommitted changes. A failed or cancelled run keeps its worktree for a retry.
 - New projects default to Sonnet, medium effort and the `auto` permission mode for speed. Agents and single steps
   override them.
+- Workflow agents start **lean**: without your Claude account's plugins and MCP servers (`--strict-mcp-config`, and
+  their plugins switched off in the agent's settings), while your hooks, settings and permissions, and the project's
+  knowledge packs, still apply. On an account with seven plugins that made each request about 18% smaller (39.9k
+  instead of 48.7k tokens) and a one-turn step 40% cheaper once cached. Project settings › Workflow agents names the
+  plugins and MCP servers agents keep (or `all`). The designer and the orchestrator start lean too; consoles you open
+  yourself keep everything.
 
 ### Packs
 

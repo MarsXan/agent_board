@@ -113,6 +113,23 @@ enum AgentLauncher {
         /// The console's Claude account: a config folder, "" for the default one, nil for a console saved before
         /// accounts could be chosen.
         var account: String? = nil
+        /// A settings file in place of the shared one (a workflow agent's, with plugins switched off).
+        var settings: String? = nil
+        /// Only the MCP servers in `mcpConfig` (none without it), rather than every one the account has.
+        var strictMCP = false
+        var mcpConfig: String? = nil
+    }
+
+    /// Settings and flags that start a Claude session without the account's plugins and MCP servers, keeping the ones
+    /// named in `keepPlugins` and `keepMCP` ("all" keeps everything). `project` is where a `.mcp.json` may be.
+    static func lean(account: String?, keepPlugins: [String], keepMCP: [String], project: String?) -> (settings: String, strictMCP: Bool, mcpConfig: String?) {
+        let folder = ClaudeAccounts.configFolder(for: account)
+        let enabled = LeanAgents.enabledPlugins(inSettings: FileManager.default.contents(atPath: folder + "/settings.json"))
+        let settings = HookBridge.shared.agentSettings(disabledPlugins: LeanAgents.disabledPlugins(enabled: enabled, keep: keepPlugins))
+        let mine = LeanAgents.accountServers(inConfig: FileManager.default.contents(atPath: LeanAgents.accountConfigFile(configFolder: folder)))
+        let shared = project.flatMap { LeanAgents.accountServers(inConfig: FileManager.default.contents(atPath: $0 + "/.mcp.json")) } ?? [:]
+        guard let servers = LeanAgents.mcpServers(account: mine, project: shared, keep: keepMCP) else { return (settings, false, nil) }
+        return (settings, true, servers.isEmpty ? nil : HookBridge.shared.mcpConfig(servers))
     }
 
     /// Runs the agent (a Claude console under its own session ID, resumed if it already has a transcript),
@@ -125,7 +142,9 @@ enum AgentLauncher {
         if spec.kind == .claude {
             let id = spec.sessionID.uuidString.lowercased()
             arguments += [hasTranscript(sessionID: id, account: spec.account) ? "--resume" : "--session-id", id,
-                          "--settings", HookBridge.shared.settingsPath]
+                          "--settings", spec.settings ?? HookBridge.shared.settingsPath]
+            if spec.strictMCP { arguments.append("--strict-mcp-config") }
+            if let config = spec.mcpConfig { arguments += ["--mcp-config", config] }
             if let agents = spec.agentsJSON, let agent = spec.agentName { arguments += ["--agents", agents, "--agent", agent] }
             if let model = spec.model { arguments += ["--model", model] }
             if let effort = spec.effort { arguments += ["--effort", effort] }

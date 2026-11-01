@@ -46,7 +46,7 @@ final class Orchestrator: ObservableObject {
         // Read-only: the planner may look at the project, but not change it.
         process.arguments = ["claude", "-p", Self.prompt(for: request, board: board),
                              "--output-format", "json", "--effort", "low",
-                             "--disallowedTools", "Bash Edit Write NotebookEdit"]
+                             "--disallowedTools", "Bash Edit Write NotebookEdit"] + DesignerModel.leanArguments()
         process.environment = AgentLauncher.baseEnvironment()
         process.currentDirectoryURL = URL(fileURLWithPath: board.projectPath)
         self.process = process

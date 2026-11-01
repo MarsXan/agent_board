@@ -56,6 +56,7 @@ final class DesignerModel: ObservableObject {
                              "--include-partial-messages", "--json-schema", WorkflowDesigner.schema, "--model", "opus",
                              "--effort", "high", "--no-session-persistence", "--tools", "Read,Glob,Grep"]
             + repositories.flatMap { ["--add-dir", $0.path] }
+            + Self.leanArguments()
         process.environment = AgentLauncher.baseEnvironment()
         process.currentDirectoryURL = workspace.root
         let output = Pipe()
@@ -179,6 +180,12 @@ final class DesignerModel: ObservableObject {
             idea = (design["project"] as? [String: Any])?["idea"] as? String ?? ""
         }
         proposal = WorkflowDesigner.proposal(from: design, request: request)
+    }
+
+    /// No plugins or MCP servers for a one-off `claude -p` call that only reads files: it starts faster and costs less.
+    static func leanArguments() -> [String] {
+        let lean = AgentLauncher.lean(account: ClaudeAccounts.selected, keepPlugins: [], keepMCP: [], project: nil)
+        return ["--settings", lean.settings, "--strict-mcp-config"]
     }
 
     static func designsFolder(_ workspace: ProjectWorkspace) -> URL {

@@ -103,6 +103,10 @@ struct ProjectConfig: Equatable, Codable {
     var humanReviewPaths: [String] = []
     /// Knowledge packs: Claude Code plugin folders, loaded with --plugin-dir.
     var packs: [NamedValue] = []
+    /// Plugins and MCP servers of your Claude account that workflow agents keep (by name, or "all"). Agents start
+    /// without the others, which makes them start faster and use less context.
+    var agentPlugins: [String] = []
+    var agentMCP: [String] = []
 
     func component(_ id: String?) -> ProjectComponent? {
         guard let id else { return nil }

@@ -22,6 +22,8 @@ enum ProjectCodec {
         config.concurrency = node.integer("concurrency") ?? 6
         config.humanReviewPaths = node.list("human-review-paths") ?? []
         config.packs = node.pairs("packs")
+        config.agentPlugins = node.list("agent-plugins") ?? []
+        config.agentMCP = node.list("agent-mcp") ?? []
         return config
     }
 
@@ -53,6 +55,8 @@ enum ProjectCodec {
             out.raw("packs:")
             for pack in config.packs { out.field(pack.name, pack.value, indent: 1) }
         }
+        out.list("agent-plugins", config.agentPlugins)
+        out.list("agent-mcp", config.agentMCP)
         return out.text
     }
 

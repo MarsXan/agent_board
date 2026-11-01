@@ -372,6 +372,7 @@ struct ProjectSettingsSheet: View {
                     defaults
                     components
                     packs
+                    leanAgents
                 }
                 .padding(18)
             }
@@ -486,6 +487,30 @@ struct ProjectSettingsSheet: View {
                 }
                 .help("Look for package.json, pubspec.yaml, Gradle, Xcode, Go, Cargo and Python projects")
             }
+        }
+    }
+
+    /// Which of your account's plugins and MCP servers workflow agents keep.
+    private var leanAgents: some View {
+        let folder = ClaudeAccounts.configFolder(for: ClaudeAccounts.selected)
+        let plugins = LeanAgents.enabledPlugins(inSettings: FileManager.default.contents(atPath: folder + "/settings.json"))
+            .filter { ($0.value as? Bool) == true }.keys.map { String($0.split(separator: "@").first ?? "") }.sorted()
+        let servers = (Array(LeanAgents.accountServers(inConfig: FileManager.default.contents(atPath: LeanAgents.accountConfigFile(configFolder: folder))).keys)
+            + Array(LeanAgents.accountServers(inConfig: FileManager.default.contents(atPath: workspace.root.path + "/.mcp.json")).keys)).sorted()
+        return section("Workflow agents") {
+            Text("Agents in workflows start without your Claude account's plugins and MCP servers: they start faster and every request is smaller. Name the ones they need, separated by commas, or all.")
+                .font(.system(size: 11)).foregroundStyle(.secondary)
+            TextField("Plugins to keep", text: Binding(get: { config.agentPlugins.joined(separator: ", ") }, set: { value in
+                config.agentPlugins = value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            }))
+            Text(plugins.isEmpty ? "Your account has no plugins switched on." : "Your plugins: " + plugins.joined(separator: ", "))
+                .font(.system(size: 10)).foregroundStyle(.tertiary)
+            TextField("MCP servers to keep", text: Binding(get: { config.agentMCP.joined(separator: ", ") }, set: { value in
+                config.agentMCP = value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            }))
+            Text(servers.isEmpty ? "No MCP servers of your own or in this project's .mcp.json (plugins' servers go with their plugins)."
+                                 : "MCP servers: " + servers.joined(separator: ", ") + " (plugins' servers go with their plugins)")
+                .font(.system(size: 10)).foregroundStyle(.tertiary)
         }
     }
 

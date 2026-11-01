@@ -23,6 +23,8 @@ final class HookBridge {
     let resultsPath: String
     var onEvent: ((HookEvent) -> Void)?
 
+    /// The hooks and status line every Claude console gets.
+    private var baseSettings: [String: Any] = [:]
     private var handle: FileHandle?
     private var source: DispatchSourceFileSystemObject?
     private var poll: DispatchSourceTimer?
@@ -175,10 +177,35 @@ final class HookBridge {
         // Settings given with --settings come before your own, so this status line replaces yours in AgentBoard's
         // consoles; status.sh runs yours, with your padding.
         let statusLine: [String: Any] = ["type": "command", "command": AgentLauncher.quoted(statusPath), "padding": Self.yourStatusLinePadding() ?? 0]
-        let settings = try JSONSerialization.data(withJSONObject: ["hooks": hooks, "statusLine": statusLine],
-                                                  options: [.prettyPrinted, .sortedKeys])
+        baseSettings = ["hooks": hooks, "statusLine": statusLine]
+        let settings = try JSONSerialization.data(withJSONObject: baseSettings, options: [.prettyPrinted, .sortedKeys])
         try settings.write(to: URL(fileURLWithPath: settingsPath), options: .atomic)
         fileManager.createFile(atPath: eventsPath, contents: nil)
+    }
+
+    /// A settings file for a workflow agent: the hooks and status line, plus `enabledPlugins` overrides that switch
+    /// off the account's plugins it doesn't need. Files are named by their contents, so each is written once.
+    func agentSettings(disabledPlugins: [String: Bool]) -> String {
+        guard !disabledPlugins.isEmpty, !baseSettings.isEmpty else { return settingsPath }
+        var settings = baseSettings
+        settings["enabledPlugins"] = disabledPlugins
+        return write(settings, named: "agent")
+    }
+
+    /// An `--mcp-config` file with just these servers.
+    func mcpConfig(_ servers: [String: Any]) -> String {
+        write(["mcpServers": servers], named: "mcp")
+    }
+
+    private func write(_ object: [String: Any], named prefix: String) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]) else { return settingsPath }
+        var hash = FNV1a()
+        hash.add(data)
+        let path = (settingsPath as NSString).deletingLastPathComponent + "/\(prefix)-\(String(hash.value, radix: 16)).json"
+        if !FileManager.default.fileExists(atPath: path) {
+            Log.attempt("Couldn't write \(path)") { try data.write(to: URL(fileURLWithPath: path), options: .atomic) }
+        }
+        return path
     }
 
     /// The padding of the status line in your Claude Code settings.
