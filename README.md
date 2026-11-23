@@ -269,8 +269,10 @@ made) and `end`.
 - `merge` follows the project's policy. With `auto`, a repository with a GitHub remote gets a pull request through `gh`,
   and any other repository gets a local merge. A run with a pull request waits until it has merged on GitHub (it looks
   every minute, and you get a notification when it opens), then fast-forwards your `main` from origin and goes on, so
-  the next step or backlog item builds on it. A pull request closed without merging stops the run; **Retry Step**
-  opens a new one. The merge is made in a temporary worktree and `main` then moves to it,
+  the next step or backlog item builds on it. A pull request closed without merging, or one gh can't read for five
+  minutes, stops the run: **Retry Step** opens a new one (or looks again), **Continue** goes on without it. A step
+  that waits again (a retry, another pull request) never lands what already landed. The merge is made in a temporary
+  worktree and `main` then moves to it,
   as a fast-forward where it's checked out: uncommitted changes in your checkout (AgentBoard's own included) don't
   stop it, and only uncommitted work in files the merge changes makes it ask you, with those files named.
   Changes that touch a human-review path (payments, auth, migrations, infrastructure…) wait for you first. A merge

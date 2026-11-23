@@ -663,13 +663,19 @@ struct ItemDetailView: View {
         // Screenshots show above, as pictures.
         let screenshots = runs.screenshotsFolder(run.id).path
         let files = Array(Set(run.records.flatMap(\.artifacts))).filter { !$0.hasPrefix(screenshots) }.sorted()
-        if !files.isEmpty, let worktree = run.worktrees.values.sorted().first {
+        if !files.isEmpty, let place = run.worktrees.min(by: { $0.value < $1.value }) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Artifacts").font(.system(size: 12, weight: .semibold))
                 ForEach(files, id: \.self) { file in
                     Button {
-                        let path = file.hasPrefix("/") ? file : worktree + "/" + file
-                        NSWorkspace.shared.open(URL(fileURLWithPath: path))
+                        // A done run's worktree is removed; then the file comes from its branch.
+                        let copies = workspace.files.runsFolder.appendingPathComponent(run.id).appendingPathComponent("artifacts")
+                        if let path = RunGit.artifactPath(file, worktree: place.value, repository: place.key, branch: run.branch,
+                                                          copies: copies) {
+                            NSWorkspace.shared.open(URL(fileURLWithPath: path))
+                        } else {
+                            board.showToast("\(file) isn't in the run's worktree, its branch \(run.branch) or \(place.key)")
+                        }
                     } label: {
                         Label(file, systemImage: "doc.text").font(.system(size: 11))
                     }

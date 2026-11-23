@@ -53,11 +53,14 @@ struct WorkflowMachine {
                 let verdict = successVerdict(for: wait.node)
                 run.nodes[wait.node]?.status = .done
                 run.nodes[wait.node]?.verdict = verdict
-                // The timeline, and the steps after this one, see that a person carried on past it. Its round's
-                // cost stays with it; its time doesn't, since the wait for you is counted as waiting.
+                // The timeline, and the steps after this one, see that a person carried on past it. The round's
+                // cost goes on it unless the step's own record for the round has it already; its time doesn't,
+                // since the wait for you is counted as waiting.
                 let state = run.node(wait.node)
+                let recorded = run.latestRecord(wait.node)?.round == state.round
                 run.records.append(StepRecord(node: wait.node, round: state.round, verdict: verdict,
-                                              summary: "Continued by you: \(wait.message)", spent: state.spent))
+                                              summary: "Continued by you: \(wait.message)",
+                                              spent: recorded ? nil : state.spent, continued: true))
                 run.log("Continued past \(workflow.node(wait.node).map(title) ?? wait.node)", node: wait.node)
                 effects = route(from: wait.node, arrivals: [verdict], in: &run)
             case .rejected:

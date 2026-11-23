@@ -323,6 +323,40 @@ final class WorkflowEngineTests: XCTestCase {
         XCTAssertTrue(records.last?.summary.hasPrefix("Continued by you: Builder said escalate") == true, records.last?.summary ?? "")
     }
 
+    func testContinuingPastAVerdictCountsItsCostOnce() throws {
+        let machine = WorkflowMachine(workflow: try workflow("feature"), roles: BuiltInRoles.all)
+        var run = RunState(id: "r", itemID: "i", workflowID: "feature", branch: "ab/x")
+        _ = machine.start(&run)
+        _ = machine.finish(StepRecord(node: "spec", round: 1, verdict: "pass"), in: &run)
+        run.nodes["build"]?.spent = 0.3
+        XCTAssertEqual(machine.finish(StepRecord(node: "build", round: 1, verdict: "escalate"), in: &run), [.waitForPerson(node: "build")])
+        _ = machine.answer(.approved, note: nil, in: &run)
+        let records = run.records.filter { $0.node == "build" }
+        XCTAssertEqual(records.count, 2)
+        XCTAssertEqual(records.compactMap(\.spent).reduce(0, +), 0.3, accuracy: 0.0001, "the round's cost is on its own record only")
+    }
+
+    func testContinuingPastAStoppedGateIsNotAnApproval() throws {
+        // A gate with no step for "rejected": rejecting it stops the run there, and Continue carries on.
+        let workflow = WorkflowDefinition(id: "w", name: "W", start: "gate", nodes: [
+            WorkflowNode(id: "gate", kind: .human, ask: "Ship it?"),
+            WorkflowNode(id: "merge", kind: .git, action: .merge),
+            WorkflowNode(id: "done", kind: .end),
+        ], edges: [WorkflowEdge(from: "gate", to: "merge", when: "approved"), WorkflowEdge(from: "merge", to: "done")])
+        let machine = WorkflowMachine(workflow: workflow, roles: BuiltInRoles.all)
+        var run = RunState(id: "r", itemID: "i", workflowID: "w", branch: "ab/x")
+        _ = machine.start(&run)
+        XCTAssertEqual(machine.answer(.rejected, note: nil, in: &run), [.waitForPerson(node: "gate")])
+        XCTAssertFalse(run.approvedByPerson)
+        XCTAssertEqual(machine.answer(.approved, note: nil, in: &run), [.runGit(node: "merge", action: .merge)])
+        XCTAssertFalse(run.approvedByPerson, "carrying on past a rejection approves nothing, so protected paths still ask")
+
+        var approved = RunState(id: "r2", itemID: "i", workflowID: "w", branch: "ab/y")
+        _ = machine.start(&approved)
+        _ = machine.answer(.approved, note: nil, in: &approved)
+        XCTAssertTrue(approved.approvedByPerson, "approving the gate is")
+    }
+
     func testQuestionsAreAskedOneAtATime() throws {
         var (machine, run) = try atReviews()
         XCTAssertEqual(machine.stop(at: "security", reason: "Security timed out", in: &run), [.waitForPerson(node: "security")])
@@ -492,6 +526,37 @@ final class WorkflowEngineTests: XCTestCase {
         _ = RunGit.git(["checkout", "-b", "elsewhere"], in: repo)
         XCTAssertThrowsError(try RunGit.syncMain("main", repo: repo), "the same where main isn't checked out")
         XCTAssertTrue(RunGit.git(["merge-base", "--is-ancestor", "main", "HEAD"], in: repo).succeeded, "and main stays where it was")
+    }
+
+    func testArtifactsOpenAfterTheWorktreeIsGone() throws {
+        setenv("GIT_AUTHOR_NAME", "Test", 1); setenv("GIT_AUTHOR_EMAIL", "test@example.com", 1)
+        setenv("GIT_COMMITTER_NAME", "Test", 1); setenv("GIT_COMMITTER_EMAIL", "test@example.com", 1)
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("ab-git-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: base) }
+        let repo = base + "/repo", worktree = base + "/wt", copies = URL(fileURLWithPath: base + "/run/artifacts")
+        try FileManager.default.createDirectory(atPath: repo + "/docs", withIntermediateDirectories: true)
+        try "old spec\n".write(toFile: repo + "/docs/spec.md", atomically: true, encoding: .utf8)
+        try RunGit.initialize(repo, main: "main")
+        _ = try RunGit.worktree(repo: repo, branch: "ab/spike/x", base: "main", at: worktree)
+        try FileManager.default.createDirectory(atPath: worktree + "/docs/spikes", withIntermediateDirectories: true)
+        try "findings\n".write(toFile: worktree + "/docs/spikes/x.md", atomically: true, encoding: .utf8)
+        try "new spec\n".write(toFile: worktree + "/docs/spec.md", atomically: true, encoding: .utf8)
+        try RunGit.commitAll(in: worktree, message: "Findings")
+        let open = { (file: String) in
+            RunGit.artifactPath(file, worktree: worktree, repository: repo, branch: "ab/spike/x", copies: copies)
+        }
+
+        XCTAssertEqual(open("docs/spikes/x.md"), worktree + "/docs/spikes/x.md", "in the worktree while it's there")
+        RunGit.removeWorktree(worktree, repo: repo)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: worktree))
+        let findings = try XCTUnwrap(open("docs/spikes/x.md"), "never merged: taken from the run's branch")
+        XCTAssertEqual(try String(contentsOfFile: findings, encoding: .utf8), "findings\n")
+        let spec = try XCTUnwrap(open("docs/spec.md"))
+        XCTAssertEqual(try String(contentsOfFile: spec, encoding: .utf8), "new spec\n", "what the run wrote, not the checkout's older copy")
+
+        _ = RunGit.git(["branch", "-D", "ab/spike/x"], in: repo)
+        XCTAssertEqual(open("docs/spec.md"), repo + "/docs/spec.md", "with the branch gone too, the checkout's copy")
+        XCTAssertNil(open("docs/missing.md"))
     }
 
     func testPullRequestStates() {

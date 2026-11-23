@@ -27,6 +27,29 @@ final class MergeOutcomeTests: XCTestCase {
                        "even when another repository already landed")
     }
 
+    func testWhatEachRepositoryGets() {
+        let pending = ["/api": "https://github.com/o/api/pull/4"]
+        let landed = ["/web": "c0ffee", "/admin": "abc123"]
+        let action = { (repo: String, head: String?) in
+            MergeOutcome.action(repo: repo, head: head, pending: pending, landed: landed)
+        }
+        XCTAssertEqual(action("/api", "deadbeef"), .poll(pullRequest: "https://github.com/o/api/pull/4"))
+        XCTAssertEqual(action("/web", "c0ffee"), .landedEarlier, "already in main: not landed again, and not opened again")
+        XCTAssertEqual(action("/admin", "f00d"), .land, "new commits since it landed go through again")
+        XCTAssertEqual(action("/docs", "f00d"), .land)
+        XCTAssertEqual(action("/web", nil), .land)
+    }
+
+    func testContinueCarriesOnPastPullRequestStops() {
+        let url = "https://github.com/o/api/pull/4"
+        XCTAssertTrue(MergeOutcome.continueCarriesOn(MergeOutcome.nothingToMergeMessage))
+        XCTAssertTrue(MergeOutcome.continueCarriesOn("api: " + MergeOutcome.closedMessage(url)))
+        XCTAssertTrue(MergeOutcome.continueCarriesOn(MergeOutcome.unreadableMessage(url)))
+        XCTAssertFalse(MergeOutcome.continueCarriesOn("api: Couldn't update main from origin: rejected"),
+                       "the pull request merged, so the merge runs again to bring main up to date")
+        XCTAssertFalse(MergeOutcome.continueCarriesOn("This change touches files that need your approval before it merges"))
+    }
+
     func testAMergeThatLandsNothingAsks() {
         XCTAssertEqual(outcome(), .nothingToMerge)
         XCTAssertEqual(MergeOutcome.nothingToMergeMessage, "Nothing to merge: no step changed any files")

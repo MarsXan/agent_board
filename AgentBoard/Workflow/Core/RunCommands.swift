@@ -298,6 +298,40 @@ enum RunGit {
         guard moved.succeeded else { throw failure(moved.combined) }
     }
 
+    /// Where to open a file a run's step wrote (`file` relative to the repository, or absolute): in the run's
+    /// worktree while it's there; once it's gone, a copy of what the run's branch holds, put in `copies`; with the
+    /// branch gone too, the repository's own checkout. Nil when it's in none of them.
+    static func artifactPath(_ file: String, worktree: String, repository: String, branch: String, copies: URL) -> String? {
+        let files = FileManager.default
+        if file.hasPrefix("/") { return files.fileExists(atPath: file) ? file : nil }
+        if files.fileExists(atPath: worktree + "/" + file) { return worktree + "/" + file }
+        if git(["cat-file", "-e", "\(branch):\(file)"], in: repository).succeeded {
+            let copy = copies.appendingPathComponent(file)
+            if copyBlob("\(branch):\(file)", repository: repository, to: copy) { return copy.path }
+            Log.warning("Couldn't copy \(file) from \(branch)")
+        }
+        return files.fileExists(atPath: repository + "/" + file) ? repository + "/" + file : nil
+    }
+
+    /// Writes a blob's exact bytes (text or not) to `destination`.
+    private static func copyBlob(_ object: String, repository: String, to destination: URL) -> Bool {
+        let files = FileManager.default
+        guard (try? files.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)) != nil,
+              files.createFile(atPath: destination.path, contents: nil),
+              let output = try? FileHandle(forWritingTo: destination) else { return false }
+        defer { try? output.close() }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.arguments = ["cat-file", "blob", object]
+        process.currentDirectoryURL = URL(fileURLWithPath: repository)
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        do { try process.run() } catch { return false }
+        process.waitUntilExit()
+        return process.terminationStatus == 0
+    }
+
     static func tag(_ name: String, at ref: String, repo: String, message: String) throws {
         let result = git(["tag", "-a", name, ref, "-m", message], in: repo)
         guard result.succeeded else { throw GitFailure("git tag failed: \(result.combined)") }

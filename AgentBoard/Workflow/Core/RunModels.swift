@@ -66,6 +66,8 @@ struct StepRecord: Codable, Equatable, Identifiable {
     var finishedAt = Date()
     /// What this round of the step cost (Claude's estimate), for agent steps.
     var spent: Double?
+    /// A person pressed Continue at a step that had stopped, rather than the step (or a gate's answer) giving this.
+    var continued: Bool?
 }
 
 struct NodeRunState: Codable, Equatable {
@@ -132,6 +134,9 @@ struct RunState: Codable, Equatable, Identifiable {
     /// Repository root → its pull request that hasn't merged yet; the merge step waits for them. Optional, so
     /// older state files load.
     var pullRequests: [String: String]?
+    /// Merge step → repository → the run's commit that reached main in it, so a later pass of the same step (waiting
+    /// for a pull request, or retried) doesn't land it again.
+    var landedCommits: [String: [String: String]]?
     var parentRun: String?
     /// The board team that holds this run's consoles.
     var teamID: UUID?
@@ -157,6 +162,12 @@ struct RunState: Codable, Equatable, Identifiable {
 
     /// Waiting at a step, or held for spending: either way it needs a person.
     var needsPerson: Bool { status == .waiting || (hold != nil && !status.isFinished) }
+
+    /// A person approved this run, at a gate or at a merge that stopped, so files under human-review-paths may merge.
+    /// Continue past a stopped step isn't an approval, even at a gate whose answer had no step after it.
+    var approvedByPerson: Bool {
+        mergeApproved || records.contains { $0.verdict == HumanAnswer.approved.rawValue && $0.continued != true }
+    }
 
     func node(_ id: String) -> NodeRunState { nodes[id] ?? NodeRunState() }
 

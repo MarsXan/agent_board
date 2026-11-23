@@ -96,12 +96,16 @@ final class RunCoordinator: ObservableObject {
         guard let run = run(runID), run.status == .waiting, let wait = run.waiting,
               let workflow = workspace.workflow(run.workflowID) else { return }
         // Approving a merge that stopped on human-review-paths runs the merge again, now approved. A merge that
-        // landed nothing has nothing to run again: Continue carries on past it.
-        if !wait.isGate, answer == .approved, workflow.node(wait.node)?.kind == .git,
-           wait.message != MergeOutcome.nothingToMergeMessage {
-            update(runID) { $0.mergeApproved = true }
-            mutate(runID) { run, machine in machine.answer(.sentBack, note: note, in: &run) }
-            return
+        // landed nothing, or whose pull request was closed or can't be read, has nothing to run again: Continue
+        // carries on past it, without approving anything, and stops waiting for its pull requests.
+        if !wait.isGate, answer == .approved, workflow.node(wait.node)?.kind == .git {
+            if MergeOutcome.continueCarriesOn(wait.message) {
+                update(runID) { $0.pullRequests = nil }
+            } else {
+                update(runID) { $0.mergeApproved = true }
+                mutate(runID) { run, machine in machine.answer(.sentBack, note: note, in: &run) }
+                return
+            }
         }
         mutate(runID) { run, machine in machine.answer(answer, note: note, in: &run) }
     }
@@ -956,7 +960,7 @@ final class RunCoordinator: ObservableObject {
             mergingRepositories.formUnion(repositories)
         }
         let title = "\(item.kind.title): \(item.title)"
-        let personApproved = run.mergeApproved || run.records.contains { $0.verdict == HumanAnswer.approved.rawValue }
+        let personApproved = run.approvedByPerson
         let tagName = Self.tagName(from: run)
         let round = run.node(nodeID).round
         var environment = AgentLauncher.baseEnvironment()
@@ -970,8 +974,11 @@ final class RunCoordinator: ObservableObject {
         let installed = run.installed ?? [:]
         let message = "\(title)\n\nAgentBoard run \(runID)"
         let known = run.pullRequests ?? [:]
+        // What earlier passes of this step landed: not landed (or opened as a pull request) again.
+        let landedEarlier = run.landedCommits?[nodeID] ?? [:]
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var landedNow = landedEarlier
             var notes: [String] = []
             var needsApproval: [String] = []
             var conflicts: [String] = []
@@ -1000,23 +1007,31 @@ final class RunCoordinator: ObservableObject {
                         try RunGit.tag(tagName, at: config.main, repo: repo, message: title)
                         notes.append("Tagged \(tagName) in \(name)")
                     case .merge, .localMerge, .pullRequest:
-                        // A pull request from an earlier pass lands once it has merged on GitHub, and main follows it.
-                        if let url = pending[repo] {
+                        switch MergeOutcome.action(repo: repo, head: RunGit.head(worktree), pending: pending, landed: landedEarlier) {
+                        case .poll(let url):
+                            // A pull request from an earlier pass lands once it has merged on GitHub, and main follows it.
                             switch RunGit.pullRequestState(url, worktree: worktree, environment: environment) {
                             case .merged:
                                 try RunGit.syncMain(config.main, repo: repo, environment: environment)
                                 pending[repo] = nil
+                                landedNow[repo] = RunGit.head(worktree)
                                 notes.append("\(url) merged into \(config.main) in \(name)")
                                 landed += 1
                             case .closed:
                                 pending[repo] = nil
-                                throw GitFailure("The pull request \(url) was closed without merging. Retry Step opens a new one.")
+                                throw GitFailure(MergeOutcome.closedMessage(url))
                             case .open:
                                 break
                             case nil:
                                 unreadable = url
                             }
                             continue
+                        case .landedEarlier:
+                            notes.append("\(name): merged into \(config.main) earlier in this step")
+                            landed += 1
+                            continue
+                        case .land:
+                            break
                         }
                         let usePullRequest = action == .pullRequest || (action == .merge && (config.merge == .pullRequest
                             || (config.merge == .auto && ghAvailable && RunGit.hasGitHubRemote(repo))))
@@ -1080,6 +1095,7 @@ final class RunCoordinator: ObservableObject {
                         } else {
                             try RunGit.merge(branch: run.branch, into: config.main, repo: entry.repo, message: "Merge \(title)")
                             notes.append("Merged into \(config.main) in \(entry.name)")
+                            landedNow[entry.repo] = RunGit.head(entry.worktree)
                             landed += 1
                         }
                     } catch {
@@ -1093,14 +1109,20 @@ final class RunCoordinator: ObservableObject {
                 if merging { self.mergeFinished(repositories) }
                 if !passedInstalls.isEmpty { self.update(runID) { $0.installed = ($0.installed ?? [:]).merging(passedInstalls) { $1 } } }
                 // Pull requests are saved before anything else, so neither a stop nor a retry opens one twice.
-                if pending != known || pullRequest != nil {
+                // So are the repositories that landed, so a later pass or a retry doesn't land them again.
+                let outcome = MergeOutcome.of(failure: failure, needsApproval: needsApproval, conflicts: conflicts,
+                                              checkFailure: checkFailure, pending: pending, landed: landed, merging: merging)
+                let landedToKeep = outcome == .done ? [:] : landedNow
+                if pending != known || pullRequest != nil || landedToKeep != landedEarlier {
                     self.update(runID) { state in
                         state.pullRequests = pending.isEmpty ? nil : pending
                         if let pullRequest { state.pullRequestURL = pullRequest }
+                        var landedCommits = state.landedCommits ?? [:]
+                        landedCommits[nodeID] = landedToKeep.isEmpty ? nil : landedToKeep
+                        state.landedCommits = landedCommits.isEmpty ? nil : landedCommits
                     }
                 }
-                switch MergeOutcome.of(failure: failure, needsApproval: needsApproval, conflicts: conflicts, checkFailure: checkFailure,
-                                       pending: pending, landed: landed, merging: merging) {
+                switch outcome {
                 case .failed(let failure):
                     self.stop(runID, nodeID, failure)
                 case .needsApproval(let files):
@@ -1120,6 +1142,13 @@ final class RunCoordinator: ObservableObject {
                     self.finishGit(runID, nodeID, record)
                 case .waiting(let urls):
                     let opened = pending.filter { known[$0.key] == nil }.values.sorted()
+                    if !passedAt.isEmpty {
+                        self.update(runID) { $0.checkedCommits = ($0.checkedCommits ?? [:]).merging(passedAt) { $1 } }
+                    }
+                    // A pass that landed or opened something says what, since the step's record comes only at its end.
+                    if landed > 0 || !opened.isEmpty {
+                        self.update(runID) { $0.log(notes.joined(separator: "; "), node: nodeID) }
+                    }
                     self.awaitPullRequests(urls, opened: opened, unreadable: unreadable, runID: runID, nodeID: nodeID,
                                            action: action, round: round)
                 case .nothingToMerge:
@@ -1147,7 +1176,7 @@ final class RunCoordinator: ObservableObject {
             pullRequestMisses[runID] = misses
             if misses >= 5 {
                 pullRequestMisses[runID] = nil
-                stop(runID, nodeID, "Can't read the state of \(unreadable) with gh. Check that gh is installed and signed in, then press Retry Step.")
+                stop(runID, nodeID, MergeOutcome.unreadableMessage(unreadable))
                 return
             }
         } else {
