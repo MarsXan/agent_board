@@ -134,7 +134,8 @@ React Native, Kotlin Multiplatform, devops), and say how big it is. The size, gu
 one, decides how much process the idea gets:
 
 - **Small** (one screen or tool: a calculator, a timer, a script): no design at all. **Build It** runs the Quick build
-  workflow: one builder makes the whole thing with its tests, then the checks, one code review and a merge. The first
+  workflow: one builder makes the whole thing with its tests, then the checks and one code review side by side, and a
+  merge. The first
   checks find the components the builder made (an XcodeGen project is generated before its tests run). A simple
   calculator used to go through a PRD, an architecture with 11 decision records, two reviews, a 13-item backlog and 51
   agent steps (12.8 million tokens); now it's one builder session and one review.
@@ -235,10 +236,14 @@ made) and `end`.
   on (an item it builds on isn't there yet, missing access, requirements that change what the product is).
 - Items have a size: small, medium or large. A step can run for some sizes only (`sizes: [medium, large]`) and passes
   at once for the others, so a small feature runs just the builder, the checks and the code review, a medium one adds
-  the spec and the security, UX and UI reviews, and a large one adds the approver. Small items also run at medium
-  effort at most, unless a step sets its own. You can pick the size for a new item; the planner and the designer size
-  backlog items; an item without one gets it from its first step, and until then every step runs. Small items also run
-  on Sonnet at most where their agent would use Opus (or Fable), unless a step names its own model.
+  the spec and the security, UX and UI reviews, and a large one adds the approver. A small bug goes straight to the
+  fixer, who writes the failing test first, then one code review; triage and the reproducer are for medium and large
+  bugs. Small items also run at medium effort at most, unless a step sets its own. You can pick the size for a new
+  item, and the planner and the designer size backlog items. An item without a size, like one from `/feature` or
+  `/chore`, gets one from a **quick look** before its first step: Haiku reads the item and the project (read only, about
+  a cent and well under a minute) and says small, medium or large, and which components it touches when the project
+  has several. When it's unsure it picks the larger. If the look fails, the first step decides, as before. Small items
+  also run on Sonnet at most where their agent would use Opus (or Fable), unless a step names its own model.
 - Every agent step's task starts with a **code map** of the branch it works on: each component's folders with how many
   files they hold, its key files (entry points, manifests, schemas), the docs (PRD, architecture, ADRs, specs,
   `CLAUDE.md`) and where work happened lately, with every folder and its files in `codemap.md` in the run's folder.
