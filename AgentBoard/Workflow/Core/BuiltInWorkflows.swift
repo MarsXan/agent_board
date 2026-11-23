@@ -195,11 +195,11 @@ enum BuiltInWorkflows {
         """#),
 
         ("quick", #"""
-        # Small ideas and tools, built in one go: one builder makes the whole thing with its tests, then the checks,
-        # one code review and a merge. No spec, plan or design documents, and no designer beforehand.
+        # Small ideas and tools, built in one go: one builder makes the whole thing with its tests, then the checks
+        # and one code review side by side, and a merge. No spec, plan or design documents, and no designer beforehand.
         id: quick
         name: Quick build
-        description: One builder makes the whole thing with tests; checks, one code review, merge. For small ideas and tools.
+        description: One builder makes the whole thing with tests; checks and one code review side by side, merge. For small ideas and tools.
         for: []
         start: build
         nodes:
@@ -216,18 +216,18 @@ enum BuiltInWorkflows {
               run it is enough. Commit everything: the checks run on what you committed.
           checks: { kind: check, title: "Tests, lint and build" }
           code: { kind: agent, role: code-reviewer }
+          reviews: { kind: join, title: Wait for the checks and the review, wait: all }
           merge: { kind: git, title: Merge to main, action: merge }
           resolve: { kind: agent, role: merge-resolver, title: Resolve conflicts with main }
           needs-human: { kind: human, title: Needs you, ask: "This build needs your decision. Approve to merge, send it back with a note, or reject it." }
           done: { kind: end }
           stopped: { kind: end, title: Stopped, outcome: cancelled }
         edges:
-          - build -> checks
-          - { from: checks, to: build, when: fail, max: 2, exhausted: needs-human, label: fails (max 2) }
-          - checks -> code
-          - { from: code, to: needs-human, when: escalate }
-          - { from: code, to: build, when: changes, max: 1, exhausted: needs-human, label: changes (max 1) }
-          - { from: code, to: merge, when: pass }
+          - build -> checks, code
+          - checks, code -> reviews
+          - { from: reviews, to: needs-human, when: any(escalate), label: escalated }
+          - { from: reviews, to: build, when: "any(changes|fail)", max: 2, exhausted: needs-human, label: changes or failing checks (max 2) }
+          - { from: reviews, to: merge, when: all(pass), label: all pass }
           - { from: needs-human, to: merge, when: approved, label: /factory approve }
           - { from: needs-human, to: build, when: sent-back, label: Send back }
           - { from: needs-human, to: stopped, when: rejected, label: Reject }

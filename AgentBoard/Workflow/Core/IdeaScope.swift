@@ -11,7 +11,7 @@ enum IdeaScope: String, CaseIterable, Identifiable {
 
     var help: String {
         switch self {
-        case .small: "One screen or tool, like a calculator, a timer or a script. One agent builds it with tests, then checks, a code review and a merge. No designer, no documents."
+        case .small: "One screen or tool, like a calculator, a timer or a script. One agent builds it with tests, then the checks and a code review side by side, and a merge. No designer, no documents."
         case .medium: "An app with a few features. A one-page spec, three to six backlog items and a light review for each."
         case .large: "A product with several parts. A PRD, architecture with reviews, a full backlog and every reviewer that applies."
         }

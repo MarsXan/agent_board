@@ -31,7 +31,7 @@ final class RightSizingTests: XCTestCase {
         XCTAssertFalse(plan.finished)
     }
 
-    func testAQuickBuildRunsOneBuilderThenChecksAReviewAndAMerge() throws {
+    func testAQuickBuildChecksAndReviewsTogether() throws {
         let workflow = try XCTUnwrap(BuiltInWorkflows.all.first { $0.id == "quick" })
         XCTAssertTrue(workflow.forKinds.isEmpty, "never the default for a kind: only items that name it")
         let errors = WorkflowValidator.validate(workflow, roles: BuiltInRoles.all).filter { $0.severity == .error }
@@ -39,14 +39,32 @@ final class RightSizingTests: XCTestCase {
         let machine = WorkflowMachine(workflow: workflow, roles: BuiltInRoles.all)
         var run = RunState(id: "r", itemID: "i", workflowID: "quick", branch: "b")
         XCTAssertEqual(machine.start(&run), [.startAgent(node: "build", round: 1)])
-        XCTAssertEqual(machine.finish(StepRecord(node: "build", round: 1, verdict: "pass"), in: &run), [.runCheck(node: "checks")])
-        XCTAssertEqual(machine.finish(StepRecord(node: "checks", round: 1, verdict: "fail"), in: &run), [.startAgent(node: "build", round: 2)],
+        XCTAssertEqual(machine.finish(StepRecord(node: "build", round: 1, verdict: "pass"), in: &run),
+                       [.runCheck(node: "checks"), .startAgent(node: "code", round: 1)], "the checks and the review start together")
+        XCTAssertEqual(machine.finish(StepRecord(node: "checks", round: 1, verdict: "fail", summary: "2 tests fail"), in: &run), [])
+        XCTAssertEqual(machine.finish(StepRecord(node: "code", round: 1, verdict: "pass"), in: &run), [.startAgent(node: "build", round: 2)],
                        "failing checks go back to the builder")
+        XCTAssertTrue(run.node("build").feedback?.contains("2 tests fail") == true, run.node("build").feedback ?? "no feedback")
         _ = machine.finish(StepRecord(node: "build", round: 2, verdict: "pass"), in: &run)
-        XCTAssertEqual(machine.finish(StepRecord(node: "checks", round: 2, verdict: "pass"), in: &run), [.startAgent(node: "code", round: 1)])
-        XCTAssertEqual(machine.finish(StepRecord(node: "code", round: 1, verdict: "pass"), in: &run), [.runGit(node: "merge", action: .merge)])
+        _ = machine.finish(StepRecord(node: "checks", round: 2, verdict: "pass"), in: &run)
+        XCTAssertEqual(machine.finish(StepRecord(node: "code", round: 2, verdict: "pass"), in: &run), [.runGit(node: "merge", action: .merge)])
         XCTAssertEqual(machine.finish(StepRecord(node: "merge", round: 1, verdict: "pass"), in: &run), [.finished(.done)])
         XCTAssertNotNil(workflow.node("build")?.prompt?.contains("no PRD"))
+        XCTAssertTrue(IdeaScope.small.help.contains("side by side"), IdeaScope.small.help)
+
+        var escalated = RunState(id: "r2", itemID: "i", workflowID: "quick", branch: "b2")
+        _ = machine.start(&escalated)
+        _ = machine.finish(StepRecord(node: "build", round: 1, verdict: "pass"), in: &escalated)
+        _ = machine.finish(StepRecord(node: "checks", round: 1, verdict: "pass"), in: &escalated)
+        XCTAssertEqual(machine.finish(StepRecord(node: "code", round: 1, verdict: "escalate"), in: &escalated),
+                       [.waitForPerson(node: "needs-human")], "an escalation still asks you")
+    }
+
+    func testUnchangedQuickBuildsAreUpgraded() throws {
+        let previous = try XCTUnwrap(BuiltInHistory.oldWorkflows.last { $0.id == "quick" })
+        XCTAssertNil(previous.node("reviews"), "the version that checked, then reviewed")
+        let current = try XCTUnwrap(BuiltInWorkflows.all.first { $0.id == "quick" })
+        XCTAssertEqual(BuiltInHistory.upgrades(workflows: [previous], roles: []).workflows, [current])
     }
 
     func testAgentsAreToldToDecideDetails() throws {
