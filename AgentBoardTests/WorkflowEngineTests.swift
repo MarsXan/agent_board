@@ -302,6 +302,27 @@ final class WorkflowEngineTests: XCTestCase {
                        "the retried review's verdict routes like any other")
     }
 
+    func testContinuingPastAStopIsRecorded() throws {
+        var (machine, run) = try atReviews()
+        run.nodes["security"]?.spent = 0.42
+        _ = machine.stop(at: "security", reason: "Security reviewer's console exited", in: &run)
+        for node in ["ux", "ui", "code"] { _ = machine.finish(StepRecord(node: node, round: 1, verdict: "pass"), in: &run) }
+        _ = machine.answer(.approved, note: nil, in: &run)
+        let record = try XCTUnwrap(run.latestRecord("security"), "the timeline shows that you carried on past it")
+        XCTAssertEqual(record.verdict, "pass")
+        XCTAssertEqual(record.round, 1)
+        XCTAssertEqual(record.summary, "Continued by you: Security reviewer's console exited")
+        XCTAssertEqual(record.spent, 0.42, "what the stopped round cost stays with the step")
+        XCTAssertNil(record.startedAt, "the time spent waiting for you is counted once, as waiting")
+    }
+
+    func testContinuingPastAVerdictWithNoStepIsRecorded() throws {
+        let (run, _) = play(try workflow("feature"), verdicts: ["build": ["escalate"]], answers: [(.approved, nil)])
+        let records = run.records.filter { $0.node == "build" }
+        XCTAssertEqual(records.map(\.verdict), ["escalate", "pass"], "what the builder said, then that you carried on")
+        XCTAssertTrue(records.last?.summary.hasPrefix("Continued by you: Builder said escalate") == true, records.last?.summary ?? "")
+    }
+
     func testQuestionsAreAskedOneAtATime() throws {
         var (machine, run) = try atReviews()
         XCTAssertEqual(machine.stop(at: "security", reason: "Security timed out", in: &run), [.waitForPerson(node: "security")])
