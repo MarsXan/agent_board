@@ -185,6 +185,7 @@ Everything lives in the project, so it can be reviewed and committed like code:
   workflows/<id>.yml   steps and the edges between them
   items/<id>.md        ideas, features, bugs…
   runs/                run state, task files and kept designs (git-ignored)
+  .gitignore           keeps runs/ out of git; your project's own .gitignore isn't touched
 ```
 
 A workflow's edges say which verdict goes where. The first condition that matches wins, and every edge with that
@@ -217,7 +218,7 @@ edges:
   - merge -> done
 ```
 
-Step kinds: `agent` (a console running one agent), `join` (waits for parallel steps), `human` (waits for you), `check`
+Step kinds: `agent` (a console running one agent), `join` (waits for every parallel step), `human` (waits for you), `check`
 (runs commands), `git` (merge, pull request, commit or tag), `workflow` (runs another workflow, or the backlog a planner
 made) and `end`.
 
@@ -263,12 +264,18 @@ made) and `end`.
   plain `kill` of AgentBoard quits it the same way).
 - A step that still stops (it times out, ends without a verdict after the reminder, or its console exits again) waits
   for you, and a wait step it feeds waits too: parallel reviews never go on without one of them. **Continue** counts
-  it as passed, **Retry Step** runs it again. When several things need you at once, you're asked one at a time.
+  it as passed, and the timeline says you carried on past it; **Retry Step** runs it again. When several things need
+  you at once, you're asked one at a time.
 - `merge` follows the project's policy. With `auto`, a repository with a GitHub remote gets a pull request through `gh`,
-  and any other repository gets a local merge. The merge is made in a temporary worktree and `main` then moves to it,
+  and any other repository gets a local merge. A run with a pull request waits until it has merged on GitHub (it looks
+  every minute, and you get a notification when it opens), then fast-forwards your `main` from origin and goes on, so
+  the next step or backlog item builds on it. A pull request closed without merging stops the run; **Retry Step**
+  opens a new one. The merge is made in a temporary worktree and `main` then moves to it,
   as a fast-forward where it's checked out: uncommitted changes in your checkout (AgentBoard's own included) don't
   stop it, and only uncommitted work in files the merge changes makes it ask you, with those files named.
-  Changes that touch a human-review path (payments, auth, migrations, infrastructure…) wait for you first.
+  Changes that touch a human-review path (payments, auth, migrations, infrastructure…) wait for you first. A merge
+  with nothing to merge in any repository asks you too, since most likely no step did its work; **Continue** carries
+  on past it.
 - Before it lands, the merge brings the latest `main` into the run's branch, so parallel runs never overwrite each
   other. When that changed the code (or nothing has checked these commits yet), it runs the checks of the components
   the item touches on exactly what will land. Merges into the same repository go one at a time. A conflict
@@ -277,6 +284,8 @@ made) and `end`.
   you, with the merge left in progress in the run's worktree to resolve by hand before **Retry Step**.
 - The feature workflow runs the checks alongside its four reviewers; failing checks go back to the builder with the
   review findings.
+- When a run is done, its consoles close (their conversations stay in Claude's history), and then its worktrees are
+  removed; its branch stays. A cancelled or stopped run keeps its consoles to look into.
 - Backlog items can depend on each other (`depends-on` in an item's file; the planner and the designer fill it in).
   The idea workflow builds three items at a time, each starting once the items it depends on are merged. When nothing
   can start any more (an item it depends on failed), the backlog step ends and names what's blocked.
