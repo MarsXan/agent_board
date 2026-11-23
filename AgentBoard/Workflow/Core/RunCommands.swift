@@ -58,6 +58,16 @@ struct GitFailure: LocalizedError {
     }
 }
 
+/// A pull request's state, as `gh pr view --json state --jq .state` prints it.
+enum PullRequestState: String {
+    case open = "OPEN", merged = "MERGED", closed = "CLOSED"
+
+    /// The state alone, in any case, with space around it. Nil for anything else.
+    init?(ghOutput: String) {
+        self.init(rawValue: ghOutput.trimmingCharacters(in: .whitespacesAndNewlines).uppercased())
+    }
+}
+
 /// Git for runs: a branch and worktree per repository, commits, merges, pull requests and tags.
 enum RunGit {
     static func git(_ arguments: [String], in directory: String, environment: [String: String]? = nil,
@@ -257,6 +267,35 @@ enum RunGit {
                                         in: worktree, environment: environment)
         guard created.succeeded else { throw GitFailure("gh pr create failed: \(created.combined)") }
         return created.output.split(separator: "\n").last.map(String.init) ?? created.output
+    }
+
+    /// What gh says about a pull request. Nil when gh can't say (offline, signed out, not installed).
+    static func pullRequestState(_ url: String, worktree: String, environment: [String: String]) -> PullRequestState? {
+        let result = ProcessRunner.run("/usr/bin/env", ["gh", "pr", "view", url, "--json", "state", "--jq", ".state"],
+                                       in: worktree, environment: environment)
+        return result.succeeded ? PullRequestState(ghOutput: result.output) : nil
+    }
+
+    /// Brings the local `main` up to what origin has, after a pull request merged there, as a fast-forward only.
+    /// Where `main` is checked out it moves like `merge` moves it, keeping uncommitted changes; elsewhere the branch
+    /// moves on its own. Commits that only the local `main` has stop it, and nothing changes.
+    static func syncMain(_ main: String, repo: String, environment: [String: String]? = nil) throws {
+        let failure = { (detail: String) in GitFailure("Couldn't update \(main) from origin: \(detail)") }
+        let fetched = git(["fetch", "origin", main], in: repo, environment: environment)
+        guard fetched.succeeded else { throw failure(fetched.combined) }
+        let remote = "origin/\(main)"
+        guard let target = revision(remote, in: repo) else { throw failure("origin has no \(main)") }
+        if let checkout = worktree(checkingOut: main, in: repo) {
+            let moved = git(["merge", "--ff-only", target], in: checkout)
+            guard moved.succeeded else { throw failure(moved.combined) }
+            return
+        }
+        guard let current = revision(main, in: repo) else { throw failure("there's no local \(main)") }
+        guard git(["merge-base", "--is-ancestor", current, target], in: repo).succeeded else {
+            throw failure("\(main) has commits that origin doesn't")
+        }
+        let moved = git(["update-ref", "refs/heads/\(main)", target, current], in: repo)
+        guard moved.succeeded else { throw failure(moved.combined) }
     }
 
     static func tag(_ name: String, at ref: String, repo: String, message: String) throws {

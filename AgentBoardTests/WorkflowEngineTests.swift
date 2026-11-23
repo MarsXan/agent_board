@@ -445,6 +445,63 @@ final class WorkflowEngineTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: base + "/projects/.git"), "nothing is made")
     }
 
+    func testSyncMainFastForwardsFromOrigin() throws {
+        setenv("GIT_AUTHOR_NAME", "Test", 1); setenv("GIT_AUTHOR_EMAIL", "test@example.com", 1)
+        setenv("GIT_COMMITTER_NAME", "Test", 1); setenv("GIT_COMMITTER_EMAIL", "test@example.com", 1)
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("ab-git-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: base) }
+        let origin = base + "/origin.git", repo = base + "/repo", other = base + "/other"
+        try FileManager.default.createDirectory(atPath: origin, withIntermediateDirectories: true)
+        XCTAssertTrue(RunGit.git(["init", "--bare", "-b", "main"], in: origin).succeeded)
+        try RunGit.initialize(repo, main: "main")
+        try "tracked\n".write(toFile: repo + "/notes.txt", atomically: true, encoding: .utf8)
+        try RunGit.commitAll(in: repo, message: "Notes")
+        XCTAssertTrue(RunGit.git(["remote", "add", "origin", origin], in: repo).succeeded)
+        XCTAssertTrue(RunGit.git(["push", "-u", "origin", "main"], in: repo).succeeded)
+
+        // Another clone stands in for GitHub merging a pull request into main.
+        XCTAssertTrue(RunGit.git(["clone", origin, other], in: base).succeeded)
+        func mergeOnOrigin(_ file: String) throws {
+            try file.write(toFile: other + "/" + file, atomically: true, encoding: .utf8)
+            try RunGit.commitAll(in: other, message: "Add \(file)")
+            XCTAssertTrue(RunGit.git(["push", "origin", "main"], in: other).succeeded)
+        }
+
+        try mergeOnOrigin("first.txt")
+        try "my edit\n".write(toFile: repo + "/notes.txt", atomically: true, encoding: .utf8)
+        try RunGit.syncMain("main", repo: repo)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: repo + "/first.txt"), "the checkout on main moves forward")
+        XCTAssertEqual(try String(contentsOfFile: repo + "/notes.txt", encoding: .utf8), "my edit\n", "and keeps your uncommitted work")
+        _ = RunGit.git(["checkout", "notes.txt"], in: repo)
+
+        _ = RunGit.git(["checkout", "-b", "my-work"], in: repo)
+        try mergeOnOrigin("second.txt")
+        try RunGit.syncMain("main", repo: repo)
+        XCTAssertEqual(RunGit.git(["show", "main:second.txt"], in: repo).output, "second.txt")
+        XCTAssertEqual(RunGit.currentBranch(repo), "my-work", "your checkout is untouched")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: repo + "/second.txt"))
+
+        // Commits origin doesn't have can't be fast-forwarded over: a person sorts that out.
+        _ = RunGit.git(["checkout", "main"], in: repo)
+        try "local".write(toFile: repo + "/local.txt", atomically: true, encoding: .utf8)
+        try RunGit.commitAll(in: repo, message: "Local only")
+        try mergeOnOrigin("third.txt")
+        XCTAssertThrowsError(try RunGit.syncMain("main", repo: repo)) { error in
+            XCTAssertTrue(error.localizedDescription.hasPrefix("Couldn't update main from origin"), error.localizedDescription)
+        }
+        _ = RunGit.git(["checkout", "-b", "elsewhere"], in: repo)
+        XCTAssertThrowsError(try RunGit.syncMain("main", repo: repo), "the same where main isn't checked out")
+        XCTAssertTrue(RunGit.git(["merge-base", "--is-ancestor", "main", "HEAD"], in: repo).succeeded, "and main stays where it was")
+    }
+
+    func testPullRequestStates() {
+        XCTAssertEqual(PullRequestState(ghOutput: "MERGED\n"), .merged)
+        XCTAssertEqual(PullRequestState(ghOutput: " open "), .open)
+        XCTAssertEqual(PullRequestState(ghOutput: "CLOSED"), .closed)
+        XCTAssertNil(PullRequestState(ghOutput: ""))
+        XCTAssertNil(PullRequestState(ghOutput: "no pull requests found for branch"))
+    }
+
     func testGlobs() {
         XCTAssertTrue(Glob.matches("src/payments/charge.ts", "**/payments/**"))
         XCTAssertTrue(Glob.matches("payments/x.ts", "**/payments/**"))
