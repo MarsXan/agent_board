@@ -64,7 +64,7 @@ enum WorkflowDesigner {
             "id":{"type":"string"},"kind":{"type":"string","enum":[\(nodeKinds)]},"title":{"type":"string"},"role":{"type":"string"},
             "component":{"type":"string"},"session":{"type":"string","enum":["fresh","resume"]},"prompt":{"type":"string"},
             "ask":{"type":"string"},"run":{"type":"array","items":{"type":"string"}},"action":{"type":"string","enum":[\(actions)]},
-            "workflow":{"type":"string"},"parallel":{"type":"integer"},"wait":{"type":"string","enum":["all","any"]},
+            "workflow":{"type":"string"},"parallel":{"type":"integer"},"wait":{"type":"string","enum":["all"]},
             "sizes":{"type":"array","items":{"type":"string","enum":["small","medium","large"]}},
             "outcome":{"type":"string","enum":["done","cancelled"]}}}},
           "edges":{"type":"array","items":{"type":"object","required":["from","to"],"properties":{

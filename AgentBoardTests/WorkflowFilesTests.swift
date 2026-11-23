@@ -132,6 +132,28 @@ final class WorkflowFilesTests: XCTestCase {
         XCTAssertFalse(EdgeCondition("ok").matches(["changes"]))
     }
 
+    func testWaitAnyIsFlagged() throws {
+        let workflow = try WorkflowCodec.decode("""
+        id: any
+        start: a
+        nodes:
+          a: { kind: agent, role: builder }
+          b: { kind: agent, role: code-reviewer }
+          c: { kind: agent, role: security-reviewer }
+          j: { kind: join, wait: any }
+          done: { kind: end }
+        edges:
+          - a -> b, c
+          - b, c -> j
+          - { from: j, to: done, when: always }
+        """, fileName: "any.yml")
+        let issues = WorkflowValidator.validate(workflow, roles: roles)
+        XCTAssertEqual(issues.filter { $0.severity == .error }.map(\.message), [], "a file that says it still runs")
+        XCTAssertTrue(issues.contains { $0.severity == .warning && $0.node == "j" && $0.message.contains("wait: any") },
+                      "\(issues.map(\.message))")
+        XCTAssertFalse(WorkflowDesigner.schema.contains(#""enum":["all","any"]"#), "the designer isn't offered it")
+    }
+
     func testValidatorFindsProblems() throws {
         let workflow = try WorkflowCodec.decode("""
         id: broken

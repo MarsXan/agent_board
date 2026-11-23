@@ -640,7 +640,7 @@ struct WorkflowNodeCard: View {
             if let sizes = node.sizes { parts.append(sizes.map(\.rawValue).joined(separator: "/") + " only") }
             if role == nil { parts = [node.role.map { "no agent \"\($0)\"" } ?? "pick an agent"] }
             return parts.joined(separator: " · ")
-        case .join: return node.wait == .all ? "waits for all" : "waits for the first"
+        case .join: return "waits for all"
         case .human: return "waits for you"
         case .check: return node.run.first ?? "component checks"
         case .git: return (node.action ?? .merge) == .merge ? "merge (\(config.merge.rawValue))" : (node.action?.rawValue ?? "")
@@ -875,10 +875,8 @@ struct WorkflowInspector: View {
                         .font(.system(size: 10)).foregroundStyle(.secondary)
                 }
             case .join:
-                Picker("Wait for", selection: binding(node, \.wait, default: .all)) {
-                    Text("Every incoming step").tag(JoinMode.all)
-                    Text("The first one").tag(JoinMode.any)
-                }
+                Text("Waits for every incoming step, then routes on their verdicts with any(…) and all(…).")
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
             case .human:
                 field("What to ask") {
                     TextEditor(text: text(node, \.ask)).font(.system(size: 11)).frame(height: 90)

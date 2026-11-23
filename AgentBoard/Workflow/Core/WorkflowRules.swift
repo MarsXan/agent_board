@@ -110,6 +110,10 @@ enum WorkflowValidator {
             default:
                 break
             }
+            // The engine waits for every incoming step; going on at the first would need the others stopped.
+            if node.kind == .join, node.wait == .any {
+                warning("\"wait: any\" isn't supported; this step waits for every incoming step", node.id)
+            }
             if node.kind != .end, workflow.outgoing(node.id).isEmpty {
                 warning("Nothing comes after this step, so the run stops here", node.id)
             }
