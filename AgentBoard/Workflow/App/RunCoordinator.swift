@@ -32,6 +32,10 @@ final class RunCoordinator: ObservableObject {
     private var pullRequestMisses: [String: Int] = [:]
     /// How often a merge step looks again at its open pull requests.
     private static let pullRequestPoll: TimeInterval = 60
+    /// Items a quick look is sizing, with the steps waiting for it.
+    private var sizing: [String: [(run: String, node: String)]] = [:]
+    /// Items looked at already since launch; a look that failed isn't repeated until the next launch.
+    private var sized: Set<String> = []
 
     init(workspace: ProjectWorkspace) {
         self.workspace = workspace
@@ -228,6 +232,9 @@ final class RunCoordinator: ObservableObject {
             default: break
             }
         }
+        // Steps that waited when AgentBoard quit (for a sizing look, a console or a hold) pick up again now; otherwise
+        // they'd wait for some other step to end.
+        dequeue()
     }
 
     func launchSpec(for tile: TileView) -> AgentLauncher.LaunchSpec? {
@@ -315,6 +322,9 @@ final class RunCoordinator: ObservableObject {
     private func startAgent(_ runID: String, _ nodeID: String) {
         guard let board, let run = run(runID), let workflow = workspace.workflow(run.workflowID),
               let node = workflow.node(nodeID), let item = workspace.item(run.itemID) else { return }
+        // A step that waited (for a sizing look, a hold or a console) runs from here, so one whose item got a size
+        // meanwhile finishes as skipped; each wait below marks it queued again.
+        if run.node(nodeID).status == .queued { update(runID) { $0.nodes[nodeID]?.status = .running } }
         if let skipped = StepSkip.record(for: node, round: run.node(nodeID).round, item: item,
                                          role: workspace.role(node.role), project: workspace.config) {
             mutate(runID) { run, machine in machine.finish(skipped, in: &run) }
@@ -328,6 +338,11 @@ final class RunCoordinator: ObservableObject {
             }
             if run.hold == nil { self.hold(runID, hold) }
             board.runsChanged()
+            return
+        }
+        // An item with no size gets one from a quick look first, so a small one skips the steps it doesn't need.
+        if ItemSizing.isNeeded(item: item, workflow: workflow), !sized.contains(item.id) {
+            waitForSizing(runID, nodeID, item: item)
             return
         }
         let busy = runs.reduce(0) { total, other in
@@ -345,7 +360,6 @@ final class RunCoordinator: ObservableObject {
             board.runsChanged()
             return
         }
-        if run.node(nodeID).status == .queued { update(runID) { $0.nodes[nodeID]?.status = .running } }
 
         let workdir: String
         do {
@@ -399,6 +413,60 @@ final class RunCoordinator: ObservableObject {
             }
         }
         scheduleTimeout(runID, nodeID, round: state.round, minutes: node.timeout ?? 90)
+    }
+
+    /// Holds a step while a quick look sizes its item: one look per item, however many steps wait for it.
+    private func waitForSizing(_ runID: String, _ nodeID: String, item: WorkItem) {
+        let waiting = sizing[item.id] ?? []
+        guard !waiting.contains(where: { $0.run == runID && $0.node == nodeID }) else { return }
+        sizing[item.id] = waiting + [(runID, nodeID)]
+        update(runID) {
+            $0.nodes[nodeID]?.status = .queued
+            $0.log("Sizing this \(item.kind.rawValue) with a quick look before its first step", node: nodeID)
+        }
+        board?.runsChanged()
+        guard waiting.isEmpty else { return }
+        if let refusal = board?.checkDailySpending(for: "Sizing \(item.title)") {
+            finishSizing(item.id, nil, because: refusal)
+            return
+        }
+        let arguments = ["claude"] + ItemSizing.arguments(prompt: ItemSizing.prompt(item: item, project: workspace.config))
+            + DesignerModel.leanArguments()
+        let environment = AgentLauncher.baseEnvironment()
+        let folder = workspace.root.path
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let output = ProcessRunner.run("/usr/bin/env", arguments, in: folder, environment: environment, timeout: ItemSizing.timeout)
+            DispatchQueue.main.async {
+                guard let self, !self.isClosed else { return }
+                if let cost = Spending.resultCost(output.output) { self.board?.spending.add(cost, for: "Sizing \(item.title)") }
+                let result = ItemSizing.parse(output.output, project: self.workspace.config)
+                let why = output.status == -2 ? "it took longer than \(Int(ItemSizing.timeout)) seconds"
+                    : output.succeeded ? "its answer couldn't be read" : "claude exited with status \(output.status)"
+                if result == nil { Log.warning("Sizing \(item.id) failed, \(why): \(String(output.combined.suffix(300)))") }
+                self.finishSizing(item.id, result, because: why)
+            }
+        }
+    }
+
+    /// The look is back, or couldn't be had: the item gets the size when it still has none, and the steps that
+    /// waited start (sized, or as before: their first step decides).
+    private func finishSizing(_ itemID: String, _ result: ItemSizing.Result?, because failure: String) {
+        sized.insert(itemID)
+        let waiting = sizing.removeValue(forKey: itemID) ?? []
+        if let result, var item = workspace.item(itemID), item.size == nil {
+            item.size = result.size
+            if item.components.isEmpty { item.components = result.components }
+            do { try workspace.save(item) } catch { Log.warning("Couldn't save the size of \(itemID): \(error.localizedDescription)") }
+        }
+        let note = result.map { "Sized \($0.size.rawValue) by a quick look" + ($0.reason.isEmpty ? "" : ": \($0.reason)") }
+            ?? "Couldn't size it with a quick look (\(failure)); its first step decides"
+        for (runID, nodeID) in waiting {
+            guard let run = run(runID), !run.status.isFinished, run.node(nodeID).status == .queued else { continue }
+            update(runID) { $0.log(note, node: nodeID) }
+            startAgent(runID, nodeID)
+        }
+        board?.runsChanged()
+        dequeue()
     }
 
     private func stepEnded(_ runID: String, _ nodeID: String, tile: TileView) {
