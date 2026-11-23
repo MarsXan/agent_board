@@ -571,7 +571,7 @@ struct DesignerSheet: View {
                 Button("Build It") { buildQuick() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(model.idea.trimmingCharacters(in: .whitespacesAndNewlines).count < 10)
-                    .help("One agent builds it with tests, then checks, a code review and a merge, with no design first")
+                    .help("One agent builds it with tests, then the checks and a code review side by side, and a merge, with no design first")
             } else {
                 Button("Design Team and Workflows") { model.design(for: workspace) }
                     .keyboardShortcut(.defaultAction)

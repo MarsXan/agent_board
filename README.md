@@ -242,7 +242,9 @@ made) and `end`.
   item, and the planner and the designer size backlog items. An item without a size, like one from `/feature` or
   `/chore`, gets one from a **quick look** before its first step: Haiku reads the item and the project (read only, about
   a cent and well under a minute) and says small, medium or large, and which components it touches when the project
-  has several. When it's unsure it picks the larger. If the look fails, the first step decides, as before. Small items
+  has several. When it's unsure it picks the larger, sign-in, permissions, payments, stored data and public APIs are
+  never small, and small work that names two components counts as medium. The look is for a run's first step only;
+  if it fails, the first step decides, as before. Small items
   also run on Sonnet at most where their agent would use Opus (or Fable), unless a step names its own model.
 - Every agent step's task starts with a **code map** of the branch it works on: each component's folders with how many
   files they hold, its key files (entry points, manifests, schemas), the docs (PRD, architecture, ADRs, specs,

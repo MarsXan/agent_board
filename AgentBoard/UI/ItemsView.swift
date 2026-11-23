@@ -745,7 +745,7 @@ struct NewItemSheet: View {
                 }
                 .frame(width: 200)
                 Picker("Size", selection: $size) {
-                    Text("Decided by its first step").tag(ItemSize?.none)
+                    Text("Decided by a quick look").tag(ItemSize?.none)
                     ForEach(ItemSize.allCases) { Text($0.title).tag(ItemSize?.some($0)) }
                 }
                 .frame(width: 260)

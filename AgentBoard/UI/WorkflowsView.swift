@@ -860,7 +860,7 @@ struct WorkflowInspector: View {
                             .toggleStyle(.checkbox)
                         }
                     }
-                    Text("For other sizes the step passes at once. Items with no size yet run every step.")
+                    Text("For other sizes the step passes at once. An item with no size gets one from a quick look before its first step.")
                         .font(.system(size: 10)).foregroundStyle(.secondary)
                 }
                 Stepper("Timeout: \(node.timeout.map { "\($0) min" } ?? "90 min (default)")",
