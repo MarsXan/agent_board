@@ -128,14 +128,15 @@ struct ProjectFiles {
         return release
     }
 
-    /// Adds `.agentboard/runs/` to the project's .gitignore.
+    /// Keeps run state out of git with `.agentboard/.gitignore`. The project's own .gitignore is never changed: an
+    /// uncommitted change there stops any merge that touches it. Projects set up before list `.agentboard/runs/` in
+    /// their own .gitignore, and keep it that way.
     private func ignoreRuns() throws {
-        let gitignore = root.appendingPathComponent(".gitignore")
-        let entry = ".agentboard/runs/"
-        let current = (try? String(contentsOf: gitignore, encoding: .utf8)) ?? ""
-        guard !current.components(separatedBy: .newlines).contains(entry) else { return }
-        let lead = current.isEmpty || current.hasSuffix("\n") ? current : current + "\n"
-        try (lead + "# AgentBoard run state\n" + entry + "\n").write(to: gitignore, atomically: true, encoding: .utf8)
+        let ignore = folder.appendingPathComponent(".gitignore")
+        let project = (try? String(contentsOf: root.appendingPathComponent(".gitignore"), encoding: .utf8)) ?? ""
+        guard !FileManager.default.fileExists(atPath: ignore.path),
+              !project.components(separatedBy: .newlines).contains(".agentboard/runs/") else { return }
+        try "# AgentBoard run state\nruns/\n".write(to: ignore, atomically: true, encoding: .utf8)
     }
 
     private func files(in folder: URL, extensions: Set<String>) -> [URL] {

@@ -184,15 +184,45 @@ final class WorkflowFilesTests: XCTestCase {
         XCTAssertEqual(components.last?.kind, "backend")
         XCTAssertEqual(components.last?.stack, "NestJS")
         XCTAssertEqual(components.last?.checks.map(\.value), ["npm test", "npm run lint"])
-        XCTAssertTrue(try String(contentsOf: root.appendingPathComponent(".gitignore"), encoding: .utf8).contains(".agentboard/runs/"))
+        let ignore = root.appendingPathComponent(".agentboard/.gitignore")
+        XCTAssertEqual(try String(contentsOf: ignore, encoding: .utf8), "# AgentBoard run state\nruns/\n")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(".gitignore").path),
+                       "the project's own .gitignore is left alone")
 
         var builder = try XCTUnwrap(contents.roles.first { $0.name == "builder" })
         builder.model = "sonnet"
         try files.save(builder)
         try files.setUp(name: "Hokm")
         XCTAssertEqual(try files.load().roles.first { $0.name == "builder" }?.model, "sonnet", "setting up again keeps edits")
-        let gitignore = try String(contentsOf: root.appendingPathComponent(".gitignore"), encoding: .utf8)
-        XCTAssertEqual(gitignore.components(separatedBy: ".agentboard/runs/").count, 2, "the ignore entry is added once")
+        XCTAssertEqual(try String(contentsOf: ignore, encoding: .utf8), "# AgentBoard run state\nruns/\n", "setting up again keeps it")
+    }
+
+    func testSetUpKeepsAProjectThatAlreadyIgnoresRuns() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ab-setup-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        // Set up by an earlier version, which added the entry to the project's .gitignore.
+        let gitignore = "node_modules/\n# AgentBoard run state\n.agentboard/runs/\n"
+        try gitignore.write(to: root.appendingPathComponent(".gitignore"), atomically: true, encoding: .utf8)
+        try ProjectFiles(root: root).setUp(name: "Shop")
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent(".gitignore"), encoding: .utf8), gitignore)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(".agentboard/.gitignore").path))
+    }
+
+    func testRunStateStaysOutOfGit() throws {
+        setenv("GIT_AUTHOR_NAME", "Test", 1); setenv("GIT_AUTHOR_EMAIL", "test@example.com", 1)
+        setenv("GIT_COMMITTER_NAME", "Test", 1); setenv("GIT_COMMITTER_EMAIL", "test@example.com", 1)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ab-setup-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = ProjectFiles(root: root)
+        try files.setUp(name: "Shop")
+        try RunGit.initialize(root.path, main: "main")
+        let state = files.runsFolder.appendingPathComponent("r1/state.json")
+        try FileManager.default.createDirectory(at: state.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "{}".write(to: state, atomically: true, encoding: .utf8)
+        XCTAssertEqual(RunGit.git(["status", "--porcelain"], in: root.path).output, "", "a run's files never show up as changes")
+        XCTAssertTrue(RunGit.git(["ls-files", ".agentboard/.gitignore"], in: root.path).output.contains(".gitignore"),
+                      "the first commit takes the ignore file along")
     }
 
     func testTitlesFromFreeText() {
