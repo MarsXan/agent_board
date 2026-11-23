@@ -1292,7 +1292,12 @@ final class RunCoordinator: ObservableObject {
         Log.info("Run \(runID) finished: \(status.rawValue)\(run.spent.map { ", spent \(Spending.dollars($0))" } ?? "")")
         if run.hold != nil { update(runID) { $0.hold = nil } }
         queue.removeAll { $0.run == runID }
-        if status == .done { board?.scheduleWorktreeSweep() }
+        if status == .done {
+            // Each console is a live agent process, started again at every launch, and the worktree it works in
+            // can't be cleaned up while it's open. A cancelled or failed run keeps its consoles to look into.
+            board?.closeRunConsoles(runID)
+            board?.scheduleWorktreeSweep()
+        }
         if let item = workspace.item(run.itemID) { board?.runFinished(run: run, item: item) }
         if let parentID = run.parentRun, let parent = self.run(parentID),
            let nodeID = parent.nodes.first(where: { $0.value.childRuns.contains(runID) })?.key {

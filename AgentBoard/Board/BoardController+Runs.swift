@@ -88,6 +88,11 @@ extension BoardController {
         if !NSApp.isActive { Notifier.shared.post(title: item.title, body: "The \(item.kind.rawValue) is \(outcome).", runID: run.id) }
     }
 
+    /// Closes every console of a run. Their conversations stay in Claude's history.
+    func closeRunConsoles(_ runID: String) {
+        tiles.filter { $0.runID == runID }.forEach(remove)
+    }
+
     /// A run's merge step opened a pull request and now waits for it to merge on GitHub.
     func runOpenedPullRequest(run: RunState, item: WorkItem, url: String) {
         showToast("\(item.title): waiting for \(url) to merge")

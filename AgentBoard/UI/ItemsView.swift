@@ -389,13 +389,16 @@ struct ItemDetailView: View {
                 .disabled(workflow == nil)
             }
             if let run {
-                Button {
-                    board.mode = .board
-                    board.revealRun(run.id)
-                } label: {
-                    Label("Show consoles", systemImage: "rectangle.3.group")
+                // A done run's consoles are closed; its conversations stay in Claude's history.
+                if board.tiles.contains(where: { $0.runID == run.id }) {
+                    Button {
+                        board.mode = .board
+                        board.revealRun(run.id)
+                    } label: {
+                        Label("Show consoles", systemImage: "rectangle.3.group")
+                    }
+                    .buttonStyle(ChipButtonStyle())
                 }
-                .buttonStyle(ChipButtonStyle())
                 if !run.status.isFinished {
                     Button(role: .destructive) {
                         Prompts.confirm(in: board.window, title: "Cancel this run?", message: "Its consoles stay open so you can look at them; the branch is kept.",
