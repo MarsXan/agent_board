@@ -28,6 +28,10 @@ final class RunCoordinator: ObservableObject {
     private var mergingRepositories: Set<String> = []
     /// Merge steps waiting for those repositories.
     private var waitingMerges: [(run: String, node: String)] = []
+    /// How many looks in a row gh couldn't say what a run's pull request is up to.
+    private var pullRequestMisses: [String: Int] = [:]
+    /// How often a merge step looks again at its open pull requests.
+    private static let pullRequestPoll: TimeInterval = 60
 
     init(workspace: ProjectWorkspace) {
         self.workspace = workspace
@@ -91,8 +95,10 @@ final class RunCoordinator: ObservableObject {
         }
         guard let run = run(runID), run.status == .waiting, let wait = run.waiting,
               let workflow = workspace.workflow(run.workflowID) else { return }
-        // Approving a merge that stopped on human-review-paths runs the merge again, now approved.
-        if !wait.isGate, answer == .approved, workflow.node(wait.node)?.kind == .git {
+        // Approving a merge that stopped on human-review-paths runs the merge again, now approved. A merge that
+        // landed nothing has nothing to run again: Continue carries on past it.
+        if !wait.isGate, answer == .approved, workflow.node(wait.node)?.kind == .git,
+           wait.message != MergeOutcome.nothingToMergeMessage {
             update(runID) { $0.mergeApproved = true }
             mutate(runID) { run, machine in machine.answer(.sentBack, note: note, in: &run) }
             return
@@ -963,12 +969,19 @@ final class RunCoordinator: ObservableObject {
         let checked = run.checkedCommits ?? [:]
         let installed = run.installed ?? [:]
         let message = "\(title)\n\nAgentBoard run \(runID)"
+        let known = run.pullRequests ?? [:]
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var notes: [String] = []
             var needsApproval: [String] = []
             var conflicts: [String] = []
             var pullRequest: String?
+            // Repository → its pull request that hasn't merged yet, from earlier passes and from this one.
+            var pending = known
+            // Repositories whose changes reached main in this pass.
+            var landed = 0
+            // A pull request gh couldn't say anything about in this pass.
+            var unreadable: String?
             var failure: String?
             var checkFailure: String?
             var passedAt: [String: String] = [:]
@@ -987,6 +1000,24 @@ final class RunCoordinator: ObservableObject {
                         try RunGit.tag(tagName, at: config.main, repo: repo, message: title)
                         notes.append("Tagged \(tagName) in \(name)")
                     case .merge, .localMerge, .pullRequest:
+                        // A pull request from an earlier pass lands once it has merged on GitHub, and main follows it.
+                        if let url = pending[repo] {
+                            switch RunGit.pullRequestState(url, worktree: worktree, environment: environment) {
+                            case .merged:
+                                try RunGit.syncMain(config.main, repo: repo, environment: environment)
+                                pending[repo] = nil
+                                notes.append("\(url) merged into \(config.main) in \(name)")
+                                landed += 1
+                            case .closed:
+                                pending[repo] = nil
+                                throw GitFailure("The pull request \(url) was closed without merging. Retry Step opens a new one.")
+                            case .open:
+                                break
+                            case nil:
+                                unreadable = url
+                            }
+                            continue
+                        }
                         let usePullRequest = action == .pullRequest || (action == .merge && (config.merge == .pullRequest
                             || (config.merge == .auto && ghAvailable && RunGit.hasGitHubRemote(repo))))
                         // Bring main in first, so what's checked and merged is what main will hold.
@@ -1041,12 +1072,15 @@ final class RunCoordinator: ObservableObject {
                     do {
                         if entry.pullRequest {
                             let body = "Opened by AgentBoard run \(runID).\n\n" + item.body
-                            pullRequest = try RunGit.openPullRequest(branch: run.branch, base: config.main, title: title, body: body,
-                                                                     worktree: entry.worktree, environment: environment)
-                            notes.append("Opened \(pullRequest ?? "a pull request") for \(entry.name)")
+                            let url = try RunGit.openPullRequest(branch: run.branch, base: config.main, title: title, body: body,
+                                                                 worktree: entry.worktree, environment: environment)
+                            pullRequest = url
+                            pending[entry.repo] = url
+                            notes.append("Opened \(url) for \(entry.name)")
                         } else {
                             try RunGit.merge(branch: run.branch, into: config.main, repo: entry.repo, message: "Merge \(title)")
                             notes.append("Merged into \(config.main) in \(entry.name)")
+                            landed += 1
                         }
                     } catch {
                         failure = "\(entry.name): \(error.localizedDescription)"
@@ -1058,32 +1092,76 @@ final class RunCoordinator: ObservableObject {
                 guard let self, !self.isClosed else { return }
                 if merging { self.mergeFinished(repositories) }
                 if !passedInstalls.isEmpty { self.update(runID) { $0.installed = ($0.installed ?? [:]).merging(passedInstalls) { $1 } } }
-                if let failure {
+                // Pull requests are saved before anything else, so neither a stop nor a retry opens one twice.
+                if pending != known || pullRequest != nil {
+                    self.update(runID) { state in
+                        state.pullRequests = pending.isEmpty ? nil : pending
+                        if let pullRequest { state.pullRequestURL = pullRequest }
+                    }
+                }
+                switch MergeOutcome.of(failure: failure, needsApproval: needsApproval, conflicts: conflicts, checkFailure: checkFailure,
+                                       pending: pending, landed: landed, merging: merging) {
+                case .failed(let failure):
                     self.stop(runID, nodeID, failure)
-                } else if !needsApproval.isEmpty {
+                case .needsApproval(let files):
                     self.stop(runID, nodeID, "This change touches files that need your approval before it merges",
-                              detail: needsApproval.joined(separator: "\n"))
-                } else if !conflicts.isEmpty {
+                              detail: files.joined(separator: "\n"))
+                case .conflicts(let conflicts):
                     let record = StepRecord(node: nodeID, round: round, verdict: "conflict",
                                             summary: "The latest \(config.main) conflicts with this branch in \(conflicts.joined(separator: ", "))",
                                             output: "The merge is in progress in the run's worktree. Resolve every conflict, `git add` the files and "
                                                 + "`git commit --no-edit` to finish it; then this step runs again.\n\nConflicted files:\n"
                                                 + conflicts.joined(separator: "\n"))
                     self.finishGit(runID, nodeID, record)
-                } else if let checkFailure {
+                case .checksFailed(let checkFailure):
                     let record = StepRecord(node: nodeID, round: round, verdict: "fail",
                                             summary: "Checks failed on the merged result, before landing in \(config.main)",
                                             output: String(checkFailure.suffix(4_000)))
                     self.finishGit(runID, nodeID, record)
-                } else {
-                    self.update(runID) { state in
-                        if let pullRequest { state.pullRequestURL = pullRequest }
-                        if !passedAt.isEmpty { state.checkedCommits = (state.checkedCommits ?? [:]).merging(passedAt) { $1 } }
+                case .waiting(let urls):
+                    let opened = pending.filter { known[$0.key] == nil }.values.sorted()
+                    self.awaitPullRequests(urls, opened: opened, unreadable: unreadable, runID: runID, nodeID: nodeID,
+                                           action: action, round: round)
+                case .nothingToMerge:
+                    self.stop(runID, nodeID, MergeOutcome.nothingToMergeMessage,
+                              detail: notes.isEmpty ? nil : notes.joined(separator: "\n"))
+                case .done:
+                    self.pullRequestMisses[runID] = nil
+                    if !passedAt.isEmpty {
+                        self.update(runID) { $0.checkedCommits = ($0.checkedCommits ?? [:]).merging(passedAt) { $1 } }
                     }
                     let summary = notes.isEmpty ? "Nothing to do: no step changed any files" : notes.joined(separator: "; ")
                     self.mutate(runID) { run, machine in machine.finish(StepRecord(node: nodeID, round: round, verdict: "pass", summary: summary), in: &run) }
                 }
             }
+        }
+    }
+
+    /// A merge step whose pull requests are still open waits for them to merge on GitHub: it says so once for each
+    /// new one, then looks again every minute. The step stays running, so a relaunch picks the wait up again. Five
+    /// looks in a row that gh can't answer stop it and ask.
+    private func awaitPullRequests(_ urls: [String], opened: [String], unreadable: String?, runID: String, nodeID: String,
+                                   action: GitAction, round: Int) {
+        if let unreadable {
+            let misses = (pullRequestMisses[runID] ?? 0) + 1
+            pullRequestMisses[runID] = misses
+            if misses >= 5 {
+                pullRequestMisses[runID] = nil
+                stop(runID, nodeID, "Can't read the state of \(unreadable) with gh. Check that gh is installed and signed in, then press Retry Step.")
+                return
+            }
+        } else {
+            pullRequestMisses[runID] = nil
+        }
+        if !opened.isEmpty, let run = run(runID), let item = workspace.item(run.itemID) {
+            update(runID) { $0.log("Waiting for \(opened.joined(separator: ", ")) to merge on GitHub; the run goes on by itself once it has", node: nodeID) }
+            board?.runsChanged()
+            board?.runOpenedPullRequest(run: run, item: item, url: opened[0])
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.pullRequestPoll) { [weak self] in
+            guard let self, !self.isClosed, let run = self.run(runID), run.status == .running || run.status == .waiting,
+                  run.node(nodeID).status == .running, run.node(nodeID).round == round else { return }
+            self.runGit(runID, nodeID, action)
         }
     }
 

@@ -284,12 +284,13 @@ struct ItemCard: View {
         switch run.status {
         case .waiting: return run.waiting?.message ?? "Waiting for you"
         case .running:
+            if run.pullRequests?.isEmpty == false { return "Waiting for its pull request to merge" }
             let steps = run.activeNodes.map { node in
                 let round = run.node(node).round
                 return runs.title(of: node, in: run) + (round > 1 ? " · round \(round)" : "")
             }
             return steps.isEmpty ? "Starting" : steps.joined(separator: ", ")
-        case .done: return run.pullRequestURL == nil ? "Done" : "Pull request opened"
+        case .done: return run.pullRequestURL == nil ? "Done" : "Done · pull request merged"
         case .cancelled: return "Stopped"
         case .failed: return "Failed"
         }

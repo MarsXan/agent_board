@@ -129,6 +129,9 @@ struct RunState: Codable, Equatable, Identifiable {
     var createdAt = Date()
     var updatedAt = Date()
     var pullRequestURL: String?
+    /// Repository root → its pull request that hasn't merged yet; the merge step waits for them. Optional, so
+    /// older state files load.
+    var pullRequests: [String: String]?
     var parentRun: String?
     /// The board team that holds this run's consoles.
     var teamID: UUID?

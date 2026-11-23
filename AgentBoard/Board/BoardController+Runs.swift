@@ -78,7 +78,7 @@ extension BoardController {
     func runFinished(run: RunState, item: WorkItem) {
         var outcome: String
         switch run.status {
-        case .done: outcome = run.pullRequestURL.map { "pull request \($0)" } ?? "done"
+        case .done: outcome = run.pullRequestURL == nil ? "done" : "done, its pull request merged"
         case .cancelled: outcome = "stopped"
         default: outcome = run.status.rawValue
         }
@@ -86,6 +86,14 @@ extension BoardController {
         showToast("\(item.title): \(outcome)")
         updateBadge()
         if !NSApp.isActive { Notifier.shared.post(title: item.title, body: "The \(item.kind.rawValue) is \(outcome).", runID: run.id) }
+    }
+
+    /// A run's merge step opened a pull request and now waits for it to merge on GitHub.
+    func runOpenedPullRequest(run: RunState, item: WorkItem, url: String) {
+        showToast("\(item.title): waiting for \(url) to merge")
+        guard !NSApp.isActive else { return }
+        Notifier.shared.post(title: "\(item.title): pull request opened",
+                             body: "Merge \(url) on GitHub and the run goes on by itself.", runID: run.id)
     }
 
     /// Shows a run's consoles: its waiting step's console, or its team.
