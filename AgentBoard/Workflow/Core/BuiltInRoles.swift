@@ -171,16 +171,17 @@ enum BuiltInRoles {
         ("fixer", #"""
         ---
         name: fixer
-        description: Fixes a bug at its root cause, keeping the test that reproduces it.
+        description: Fixes a bug at its root cause, with a test that reproduces it.
         model: opus
         effort: high
         verdicts: [pass, escalate]
         color: blue
         ---
 
-        You fix a bug that a failing test reproduces. Find the root cause rather than the symptom, make the
-        smallest change that fixes it, keep the reproducing test, and add tests for nearby cases when they're
-        cheap. Run the checks and commit.
+        You fix a bug. When an earlier step wrote a test that reproduces it, keep that test; when none did (small
+        bugs come straight to you), first write a test that fails for the reported reason. Then find the root
+        cause rather than the symptom, make the smallest change that fixes it, and add tests for nearby cases when
+        they're cheap. Run the checks and commit.
 
         When failing checks or review feedback come back, address them. Escalate when the fix needs a product
         decision or a risky change.

@@ -47,10 +47,31 @@ final class ItemSizeTests: XCTestCase {
     }
 
     func testBugsAndChoresToo() throws {
-        XCTAssertEqual(try agentsThatRun("bug", size: .small), ["triage", "reproduce", "fix", "code"])
+        XCTAssertEqual(try agentsThatRun("bug", size: .small), ["fix", "code"], "the fixer writes the failing test itself")
         XCTAssertEqual(try agentsThatRun("bug", size: .medium), ["triage", "reproduce", "fix", "code", "regression"])
         XCTAssertEqual(try agentsThatRun("chore", size: .small), ["build", "code"])
         XCTAssertEqual(try agentsThatRun("chore", size: .large), ["plan", "build", "code"])
+    }
+
+    func testSmallBugsGoStraightToTheFixer() throws {
+        let bug = try XCTUnwrap(BuiltInWorkflows.all.first { $0.id == "bug" })
+        XCTAssertEqual(bug.node("triage")?.sizes, [.medium, .large])
+        XCTAssertEqual(bug.node("reproduce")?.sizes, [.medium, .large])
+        let fixer = try XCTUnwrap(BuiltInRoles.role("fixer"))
+        XCTAssertTrue(fixer.prompt.contains("first write a test that fails for the reported reason"), fixer.prompt)
+    }
+
+    func testUnchangedBugWorkflowsAndFixersAreUpgraded() throws {
+        let bugs = BuiltInHistory.oldWorkflows.filter { $0.id == "bug" }
+        XCTAssertEqual(bugs.count, 3, "0.6, 0.7, and with item sizes")
+        let sized = try XCTUnwrap(bugs.last)
+        XCTAssertEqual(sized.node("regression")?.sizes, [.medium, .large])
+        XCTAssertNil(sized.node("triage")?.sizes, "the version before small bugs went straight to the fixer")
+        let current = try XCTUnwrap(BuiltInWorkflows.all.first { $0.id == "bug" })
+        XCTAssertEqual(BuiltInHistory.upgrades(workflows: [sized], roles: []).workflows, [current])
+
+        let fixer = try XCTUnwrap(BuiltInHistory.oldRoles.last { $0.name == "fixer" })
+        XCTAssertEqual(BuiltInHistory.upgrades(workflows: [], roles: [fixer]).roles.first { $0.name == "fixer" }, BuiltInRoles.role("fixer"))
     }
 
     func testSizesAreSaved() throws {

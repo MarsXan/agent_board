@@ -49,16 +49,17 @@ enum BuiltInWorkflows {
 
         ("bug", #"""
         # Triage, a failing test, a fix that loops on failing checks, two reviews, then an approver. A small bug
-        # skips the regression review and the approver; a medium one skips the approver.
+        # goes straight to the fixer, who writes the failing test, and gets one code review; a medium one skips
+        # the approver.
         id: bug
         name: Bug
         description: Triage, reproduce with a failing test, fix, checks, code and regression reviews, approver.
         for: [bug]
         start: triage
         nodes:
-          triage: { kind: agent, role: triage }
+          triage: { kind: agent, role: triage, sizes: [medium, large] }
           triage-gate: { kind: human, title: Needs info, ask: "Triage needs more information or doesn't think this is a bug. Approve to fix it anyway, send it back with the details, or reject it." }
-          reproduce: { kind: agent, role: reproducer }
+          reproduce: { kind: agent, role: reproducer, sizes: [medium, large] }
           fix: { kind: agent, role: fixer, session: resume }
           checks: { kind: check, title: "Tests, lint and build" }
           code: { kind: agent, role: code-reviewer }

@@ -367,6 +367,55 @@ enum BuiltInHistory {
           - { from: resolve, to: merge, when: pass, max: 3, exhausted: needs-human }
           - { from: resolve, to: needs-human, when: escalate }
         """#),
+        // As AgentBoard wrote it from item sizes until small bugs went straight to the fixer.
+        ("bug", #"""
+        # Triage, a failing test, a fix that loops on failing checks, two reviews, then an approver. A small bug
+        # skips the regression review and the approver; a medium one skips the approver.
+        id: bug
+        name: Bug
+        description: Triage, reproduce with a failing test, fix, checks, code and regression reviews, approver.
+        for: [bug]
+        start: triage
+        nodes:
+          triage: { kind: agent, role: triage }
+          triage-gate: { kind: human, title: Needs info, ask: "Triage needs more information or doesn't think this is a bug. Approve to fix it anyway, send it back with the details, or reject it." }
+          reproduce: { kind: agent, role: reproducer }
+          fix: { kind: agent, role: fixer, session: resume }
+          checks: { kind: check, title: "Tests, lint and build" }
+          code: { kind: agent, role: code-reviewer }
+          regression: { kind: agent, role: regression-reviewer, sizes: [medium, large] }
+          reviews: { kind: join, title: Wait for both reviews, wait: all }
+          approver: { kind: agent, role: approver, sizes: [large] }
+          merge: { kind: git, title: Merge to main, action: merge }
+          resolve: { kind: agent, role: merge-resolver, title: Resolve conflicts with main }
+          needs-human: { kind: human, title: Needs you, ask: "The fix needs your decision. Approve to merge, send it back with a note, or reject it." }
+          done: { kind: end }
+          stopped: { kind: end, title: Stopped, outcome: cancelled }
+        edges:
+          - { from: triage, to: reproduce, when: confirmed }
+          - { from: triage, to: triage-gate, when: needs-info|not-a-bug }
+          - { from: triage-gate, to: reproduce, when: approved }
+          - { from: triage-gate, to: triage, when: sent-back }
+          - { from: triage-gate, to: stopped, when: rejected }
+          - reproduce -> fix
+          - fix -> checks
+          - { from: checks, to: fix, when: fail, max: 2, exhausted: needs-human, label: fails (max 2) }
+          - checks -> code, regression
+          - code, regression -> reviews
+          - { from: reviews, to: needs-human, when: any(escalate), label: escalated }
+          - { from: reviews, to: fix, when: any(changes), max: 2, exhausted: needs-human, label: changes (max 2) }
+          - { from: reviews, to: approver, when: all(pass), label: all pass }
+          - { from: approver, to: merge, when: approve, label: Approve }
+          - { from: approver, to: needs-human, when: escalate, label: Escalate }
+          - { from: needs-human, to: merge, when: approved, label: /factory approve }
+          - { from: needs-human, to: fix, when: sent-back, label: Send back }
+          - { from: needs-human, to: stopped, when: rejected, label: Reject }
+          - merge -> done
+          - { from: merge, to: resolve, when: conflict, label: conflicts with main }
+          - { from: merge, to: fix, when: fail, max: 1, exhausted: needs-human, label: checks fail with main }
+          - { from: resolve, to: merge, when: pass, max: 3, exhausted: needs-human }
+          - { from: resolve, to: needs-human, when: escalate }
+        """#),
     ]
 
     /// As AgentBoard 0.6 wrote them.
@@ -459,6 +508,24 @@ enum BuiltInHistory {
 
         Report only problems a user would hit, with where and what to change. When the change has nothing a
         user sees, say `pass`.
+        """#),
+        // As AgentBoard wrote it until small bugs went straight to the fixer.
+        ("fixer", #"""
+        ---
+        name: fixer
+        description: Fixes a bug at its root cause, keeping the test that reproduces it.
+        model: opus
+        effort: high
+        verdicts: [pass, escalate]
+        color: blue
+        ---
+
+        You fix a bug that a failing test reproduces. Find the root cause rather than the symptom, make the
+        smallest change that fixes it, keep the reproducing test, and add tests for nearby cases when they're
+        cheap. Run the checks and commit.
+
+        When failing checks or review feedback come back, address them. Escalate when the fix needs a product
+        decision or a risky change.
         """#),
     ]
 
