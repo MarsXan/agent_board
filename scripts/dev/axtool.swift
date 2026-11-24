@@ -4,7 +4,7 @@ import ApplicationServices
 // Drives one process's own controls through Accessibility, addressed by PID (no global keystrokes), so a test
 // instance can be driven while your own AgentBoard keeps running. The terminal running it needs Accessibility
 // permission (System Settings > Privacy & Security > Accessibility).
-// usage: axtool <pid> front | dump | quit
+// usage: axtool <pid> front | dump | quit        (front prints ok once that app is in front, else exits 1)
 //        axtool <pid> set <description> <text> | confirm <description>
 //        axtool <pid> press <title-or-description> [menu item] | menu <title> | menudump <button>
 //        axtool <pid> scroll <x 0…1> <y 0…1> [text]   (the innermost scroll area showing text, default START)
@@ -35,6 +35,31 @@ func find(role: [String], name: String, in root: AXUIElement = app) -> AXUIEleme
         role.contains(text(element, kAXRoleAttribute) ?? "") &&
             (text(element, kAXTitleAttribute) == name || text(element, kAXDescriptionAttribute) == name)
     }
+}
+
+/// macOS can ignore `activate()` while you work in another app (it did with a full-screen app in front), and then
+/// the window stays where Accessibility can't see it. Opening the app's bundle goes through Launch Services, as
+/// `open` does, which brought it forward then. With two AgentBoards from one bundle it may pick the other one, so
+/// this asks the app itself whether it ended up in front.
+func bringToFront() -> Bool {
+    func waitUntilFront(seconds: Double) -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while (attribute(app, kAXFrontmostAttribute) as? Bool) != true {
+            guard Date() < deadline else { return false }
+            usleep(100_000)
+        }
+        return true
+    }
+    let running = NSRunningApplication(processIdentifier: pid)
+    running?.activate()
+    if waitUntilFront(seconds: 1.5) { return true }
+    guard let bundle = running?.bundleURL else { return false }
+    let open = Process()
+    open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+    open.arguments = [bundle.path]
+    guard (try? open.run()) != nil else { return false }
+    open.waitUntilExit()
+    return waitUntilFront(seconds: 3)
 }
 
 switch args[2] {
@@ -72,7 +97,8 @@ case "scroll":
 case "quit":
     print(NSRunningApplication(processIdentifier: pid)?.terminate() ?? false)
 case "front":
-    NSRunningApplication(processIdentifier: pid)?.activate()
+    // ok only once the app says it is frontmost; otherwise only you can bring it forward.
+    guard bringToFront() else { print("not in front: macOS kept another app in front; click the test AgentBoard's window"); exit(1) }
     print("ok")
 case "dump":
     _ = walk(app) { element, depth in
