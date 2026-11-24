@@ -40,9 +40,9 @@ git init -q -b main && git add -A && git -c user.name=Test -c user.email=test@ex
 ```
 
 Items with no size get one from a quick look before their first step, and that sets how many steps run. A text
-or copy change like this one is sized small: the run takes about a minute and $0.25. On purpose, anything that
+or copy change like this one is sized small: the run takes about a minute and 25 cents. On purpose, anything that
 touches sign-in, permissions, payments or prices, stored data or a public API is sized medium or larger. Then
-more steps run, and a run costs about $0.90. Pick the fixture to match the size you want to see.
+more steps run, and a run costs about 90 cents. Pick the fixture to match the size you want to see.
 
 ## 3. Launch it and bring it forward
 
@@ -93,12 +93,13 @@ or "Skipped: this step is for medium and large items".
 ## 6. Check the result, then clean up
 
 ```sh
-git -C "$P" log --oneline -3      # the run's merge on main
-git -C "$P" worktree list         # only main: the run's worktree is gone after the merge
+/usr/bin/git -C "$P" log --oneline --graph -4   # the run's merge on main
+git -C "$P" worktree list                      # only main: the run's worktree is gone after the merge
 kill $pid; sleep 3; ps -p $pid >/dev/null && echo "still running" || echo "closed"
 ```
 
-The run's branch stays, and `.agentboard/` stays uncommitted in the project; both are expected. `kill` quits the
+Use `/usr/bin/git` for the log: a shell hook such as rtk can rewrite plain `git log` so it leaves out merge
+commits. The run's branch stays, and `.agentboard/` stays uncommitted in the project; both are expected. `kill` quits the
 test instance properly, stopping its consoles, even with an alert open. `axtool $pid quit` asks
 "Quit AgentBoard?" while consoles run.
 
