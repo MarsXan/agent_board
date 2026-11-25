@@ -167,10 +167,13 @@ designer reads them, and their components join the project with paths relative t
 
 ### Commands
 
+Type `/` in the command bar to list them with what each does, and `/factory ` to list its actions. Return on a
+whole command that needs nothing more, like `/factory status`, runs it.
+
 | Command | Does |
 |---|---|
 | `/feature`, `/bug`, `/chore`, `/release`, `/hotfix`, `/spike <text>` | Adds the item and starts its workflow |
-| `/idea <text>` | Opens the designer with the text |
+| `/idea [text]` | Opens the designer, with the text when there is one |
 | `/factory status` | What every run is doing |
 | `/factory approve`, `reject`, `back [name][: note]` | Answers a run that waits for you; `back` sends it back with the note |
 | `/factory cancel [name]` | Stops a run and interrupts its consoles |

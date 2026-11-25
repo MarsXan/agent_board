@@ -293,16 +293,16 @@ struct SettingsMenu: View {
     }
 }
 
-/// "Hold space to speak · @ to direct": @team or @agent sends straight to them; anything else goes to
-/// the orchestrator.
+/// "Hold space to speak · @ to direct · / for commands": @team or @agent sends straight to them, a /command
+/// runs, and anything else goes to the orchestrator.
 struct CommandBar: View {
     @ObservedObject var board: BoardController
     @ObservedObject var voice: VoiceInput
     @ObservedObject var orchestrator: Orchestrator
     @FocusState private var focused: Bool
-    /// The highlighted row of the @ list.
+    /// The highlighted row of the @ or / list.
     @State private var highlighted = 0
-    /// The text the @ list was closed at with Esc; it opens again once the text changes.
+    /// The text the list was closed at with Esc; it opens again once the text changes.
     @State private var dismissedAt: String?
 
     var body: some View {
@@ -356,7 +356,7 @@ struct CommandBar: View {
             Color.clear.frame(height: 0)
                 .overlay(alignment: .bottom) {
                     if !suggestions.isEmpty {
-                        MentionList(targets: suggestions, highlighted: $highlighted, pick: complete)
+                        SuggestionList(rows: suggestions, highlighted: $highlighted) { board.commandText = $0.completion }
                             .padding(.bottom, 8)
                     }
                 }
@@ -372,40 +372,95 @@ struct CommandBar: View {
     private var placeholder: String {
         if voice.isListening { return "Listening… release Space when you're done" }
         if orchestrator.isPlanning { return "The orchestrator is planning…" }
-        return "Hold space to speak · @ to direct · or describe what to build"
+        return "Hold space to speak · @ to direct · / for commands · or describe what to build"
     }
 
-    /// Everyone, the teams and the consoles that the name typed after a trailing @ finds.
-    private var suggestions: [MentionTarget] {
-        guard dismissedAt != board.commandText, let prefix = Mentions.prefix(in: board.commandText) else { return [] }
-        _ = board.revision
-        return board.mentionSuggestions(prefix: prefix)
+    /// After a trailing @: everyone, the teams and the consoles the typed name finds. After a /: the commands.
+    private var suggestions: [SuggestionRow] {
+        let text = board.commandText
+        guard dismissedAt != text else { return [] }
+        if let prefix = Mentions.prefix(in: text) {
+            _ = board.revision
+            return board.mentionSuggestions(prefix: prefix).map { SuggestionRow($0, completing: text) }
+        }
+        return SlashCommands.matching(text).map(SuggestionRow.init)
     }
 
-    /// While the @ list is open: ↑↓ move through it, Tab or Return picks, Esc closes it.
+    /// While the list is open: ↑↓ move through it, Tab or Return picks, Esc closes it. Return on a whole command
+    /// that needs nothing more still runs it.
     private func handleListKey(_ key: KeyEquivalent) -> KeyPress.Result {
-        let targets = suggestions
-        guard !targets.isEmpty else { return .ignored }
-        let row = min(highlighted, targets.count - 1)
+        let rows = suggestions
+        guard !rows.isEmpty else { return .ignored }
+        let row = min(highlighted, rows.count - 1)
         switch key {
-        case .downArrow: highlighted = min(row + 1, targets.count - 1)
+        case .downArrow: highlighted = min(row + 1, rows.count - 1)
         case .upArrow: highlighted = max(row - 1, 0)
         case .escape: dismissedAt = board.commandText
-        default: complete(targets[row])
+        case .return where rows[row].runsAsTyped
+            && board.commandText.trimmingCharacters(in: .whitespaces).lowercased() == rows[row].label.lowercased():
+            return .ignored
+        default: board.commandText = rows[row].completion
         }
         return .handled
     }
+}
 
-    private func complete(_ target: MentionTarget) {
-        board.commandText = Mentions.complete(board.commandText, with: target.name)
+/// One row of the command bar's list: an @mention or a /command.
+struct SuggestionRow {
+    /// What the row shows in the accent color: "@Frontend", "/feature".
+    let label: String
+    /// What goes after it, like "<text>"; empty for mentions.
+    let argument: String
+    let detail: String
+    let icon: String
+    /// The command bar's text once the row is picked.
+    let completion: String
+    /// Return on exactly this text runs it, like "/factory status", rather than completing it.
+    let runsAsTyped: Bool
+
+    init(_ target: MentionTarget, completing text: String) {
+        label = "@" + target.name
+        argument = ""
+        detail = target.detail
+        icon = switch target.kind {
+        case .everyone: "person.3"
+        case .team: "square.stack.3d.up"
+        case .console: "terminal"
+        }
+        completion = Mentions.complete(text, with: target.name)
+        runsAsTyped = false
+    }
+
+    init(_ command: SlashCommand) {
+        label = command.text
+        argument = command.argument
+        detail = command.detail
+        icon = switch command.text {
+        case "/feature": "star"
+        case "/bug": "ladybug"
+        case "/chore": "wrench.and.screwdriver"
+        case "/release": "shippingbox"
+        case "/hotfix": "flame"
+        case "/spike": "magnifyingglass"
+        case "/idea": "lightbulb"
+        case "/factory": "gearshape.2"
+        case "/factory status": "list.bullet"
+        case "/factory approve": "checkmark.circle"
+        case "/factory reject": "xmark.circle"
+        case "/factory back": "arrow.uturn.backward"
+        case "/factory cancel": "stop.circle"
+        default: "chevron.right"
+        }
+        completion = command.text + " "
+        runsAsTyped = command.runsAlone
     }
 }
 
-/// The list the command bar opens above itself after an @: every target, with what each one is.
-struct MentionList: View {
-    let targets: [MentionTarget]
+/// The list the command bar opens above itself after an @ or a /: every match, with what each one is.
+struct SuggestionList: View {
+    let rows: [SuggestionRow]
     @Binding var highlighted: Int
-    let pick: (MentionTarget) -> Void
+    let pick: (SuggestionRow) -> Void
 
     private let rowHeight: CGFloat = 30
     private let visibleRows = 8
@@ -415,16 +470,16 @@ struct MentionList: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(spacing: 0) {
-                        ForEach(Array(targets.enumerated()), id: \.element.name) { index, target in
-                            row(target, isHighlighted: index == min(highlighted, targets.count - 1))
+                        ForEach(Array(rows.enumerated()), id: \.element.label) { index, row in
+                            self.row(row, isHighlighted: index == min(highlighted, rows.count - 1))
                                 .id(index)
                                 .onHover { if $0 { highlighted = index } }
                         }
                     }
                     .padding(.horizontal, 6)
                 }
-                .scrollIndicators(targets.count > visibleRows ? .automatic : .never)
-                .frame(height: rowHeight * CGFloat(min(targets.count, visibleRows)))
+                .scrollIndicators(rows.count > visibleRows ? .automatic : .never)
+                .frame(height: rowHeight * CGFloat(min(rows.count, visibleRows)))
                 .onChange(of: highlighted) { _, row in proxy.scrollTo(row) }
             }
             .padding(.top, 6)
@@ -440,19 +495,18 @@ struct MentionList: View {
         .shadow(color: .black.opacity(0.3), radius: 12, y: 4)
     }
 
-    private func row(_ target: MentionTarget, isHighlighted: Bool) -> some View {
-        Button { pick(target) } label: {
+    private func row(_ row: SuggestionRow, isHighlighted: Bool) -> some View {
+        Button { pick(row) } label: {
             HStack(spacing: 12) {
-                Image(systemName: icon(target.kind))
+                Image(systemName: row.icon)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .frame(width: 16)
-                Text("@" + target.name)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color(nsColor: Theme.accent))
+                (Text(row.label).font(.system(size: 13, weight: .semibold)).foregroundColor(Color(nsColor: Theme.accent))
+                    + Text(row.argument.isEmpty ? "" : " " + row.argument).font(.system(size: 12)).foregroundColor(.secondary))
                     .lineLimit(1)
-                    .frame(width: 180, alignment: .leading)
-                Text(target.detail)
+                    .frame(width: 250, alignment: .leading)
+                Text(row.detail)
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -464,16 +518,8 @@ struct MentionList: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("@" + target.name)
-        .accessibilityHint(target.detail)
-    }
-
-    private func icon(_ kind: MentionTarget.Kind) -> String {
-        switch kind {
-        case .everyone: "person.3"
-        case .team: "square.stack.3d.up"
-        case .console: "terminal"
-        }
+        .accessibilityLabel(row.label)
+        .accessibilityHint(row.detail)
     }
 }
 
