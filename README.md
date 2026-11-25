@@ -52,7 +52,7 @@ To work in Xcode, run `xcodegen generate` and open the project. Xcode asks once 
 
 | Action | How |
 |---|---|
-| Message a team or console | Type `@Frontend fix the header` (or `@Ada …`, `@all …`) in the command bar, ⌘K to focus it. Tab completes names |
+| Message a team or console | Type `@Frontend fix the header` (or `@Ada …`, `@all …`) in the command bar, ⌘K to focus it. Typing `@` lists `@all`, every team and every console with what each one is; keep typing to narrow it, ↑↓ to choose, Tab or Return to pick, Esc to close |
 | Let the orchestrator split the work | Type a request without any `@`. It plans one task per agent; review the plan, then **Send** |
 | Speak instead of typing | Hold Space in the empty command bar (or click the mic), release, then press Return |
 | Interrupt every working console / continue them | **Pause all** (⌥⌘P) / **Resume all** (⌥⌘R) |

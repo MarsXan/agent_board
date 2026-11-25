@@ -1,11 +1,5 @@
 import AppKit
 
-/// How names are compared in @mentions: case-insensitive, letters and digits only, so "@frontend"
-/// matches "Frontend" and "@team2" matches "Team 2".
-func mentionKey(_ name: String) -> String {
-    name.lowercased().filter { $0.isLetter || $0.isNumber }
-}
-
 extension BoardController {
     struct MapAgent: Identifiable {
         let id: UUID
@@ -94,11 +88,25 @@ extension BoardController {
         return tiles.filter { mentionKey($0.name) == key }
     }
 
-    func mentionSuggestions(prefix: String) -> [String] {
-        let key = mentionKey(prefix)
-        let names = ["all"] + teams.map(\.name) + tiles.map(\.name)
-        return names.map { $0.replacingOccurrences(of: " ", with: "") }
-            .filter { key.isEmpty || mentionKey($0).hasPrefix(key) }
+    /// Everyone, then every team and console the prefix finds, each saying what it is. @everyone, the same as
+    /// @all, shows only once it's being typed.
+    func mentionSuggestions(prefix: String) -> [MentionTarget] {
+        // @all reaches the agents, not plain shells.
+        let count = agentTiles.count
+        let everyone = count == 0 ? "Every agent on the board · none yet" : "Every agent on the board · \(count)"
+        var targets = [MentionTarget(name: "all", kind: .everyone, detail: everyone)]
+        if !mentionKey(prefix).isEmpty {
+            targets.append(MentionTarget(name: "everyone", kind: .everyone, detail: everyone))
+        }
+        targets += teams.map { team in
+            let size = members(of: team.id).count
+            return MentionTarget(name: team.name, kind: .team, detail: "Team · \(size) console\(size == 1 ? "" : "s")")
+        }
+        targets += tiles.map { tile in
+            let kind = tile.kind == .claude ? "Console" : tile.kind.title
+            return MentionTarget(name: tile.name, kind: .console, detail: "\(kind) · \(tile.status.label)")
+        }
+        return Mentions.matching(targets, prefix: prefix)
     }
 
     /// Types the message into each console that's ready for it, and says which ones were skipped.

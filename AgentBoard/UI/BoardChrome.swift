@@ -300,69 +300,73 @@ struct CommandBar: View {
     @ObservedObject var voice: VoiceInput
     @ObservedObject var orchestrator: Orchestrator
     @FocusState private var focused: Bool
+    /// The highlighted row of the @ list.
+    @State private var highlighted = 0
+    /// The text the @ list was closed at with Esc; it opens again once the text changes.
+    @State private var dismissedAt: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if !suggestions.isEmpty {
-                HStack(spacing: 6) {
-                    ForEach(suggestions.prefix(8), id: \.self) { name in
-                        Button("@" + name) { complete(name) }
-                            .buttonStyle(ChipButtonStyle())
-                    }
-                    Text("Tab to complete")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            HStack(spacing: 10) {
-                Group {
-                    if orchestrator.isPlanning {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Image(systemName: "sparkles").foregroundStyle(Color(nsColor: Theme.accent))
-                    }
-                }
-                .frame(width: 18)
-                TextField(placeholder, text: $board.commandText)
-                    .accessibilityLabel("Command")
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 13))
-                    .focused($focused)
-                    .onSubmit { board.submitCommand() }
-                    .onKeyPress(.tab) {
-                        guard let first = suggestions.first else { return .ignored }
-                        complete(first)
-                        return .handled
-                    }
+        HStack(spacing: 10) {
+            Group {
                 if orchestrator.isPlanning {
-                    Button("Cancel planning") { orchestrator.cancel() }
-                        .buttonStyle(.borderless)
-                        .font(.system(size: 11))
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "sparkles").foregroundStyle(Color(nsColor: Theme.accent))
                 }
-                Button(action: voice.toggle) {
-                    Image(systemName: voice.isListening ? "mic.fill" : "mic")
-                        .foregroundStyle(voice.isListening ? Color(nsColor: Theme.accent) : Color.secondary)
-                }
-                .buttonStyle(.borderless)
-                .help("Dictate, or hold Space while the command bar is empty")
-                .accessibilityLabel(voice.isListening ? "Stop dictating" : "Dictate")
-                Button(action: board.submitCommand) {
-                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 18))
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("Send")
-                .disabled(board.commandText.trimmingCharacters(in: .whitespaces).isEmpty)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .frame(width: 700)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(voice.isListening ? Color(nsColor: Theme.accent) : Color.white.opacity(0.1),
-                              lineWidth: voice.isListening ? 1.5 : 1))
+            .frame(width: 18)
+            TextField(placeholder, text: $board.commandText)
+                .accessibilityLabel("Command")
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+                .focused($focused)
+                .onSubmit { board.submitCommand() }
+                .onKeyPress(keys: [.tab, .return, .upArrow, .downArrow, .escape]) { press in
+                    handleListKey(press.key)
+                }
+            if orchestrator.isPlanning {
+                Button("Cancel planning") { orchestrator.cancel() }
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 11))
+            }
+            Button(action: voice.toggle) {
+                Image(systemName: voice.isListening ? "mic.fill" : "mic")
+                    .foregroundStyle(voice.isListening ? Color(nsColor: Theme.accent) : Color.secondary)
+            }
+            .buttonStyle(.borderless)
+            .help("Dictate, or hold Space while the command bar is empty")
+            .accessibilityLabel(voice.isListening ? "Stop dictating" : "Dictate")
+            Button(action: board.submitCommand) {
+                Image(systemName: "arrow.up.circle.fill").font(.system(size: 18))
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Send")
+            .disabled(board.commandText.trimmingCharacters(in: .whitespaces).isEmpty)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(width: 700)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14)
+            .strokeBorder(voice.isListening ? Color(nsColor: Theme.accent) : Color.white.opacity(0.1),
+                          lineWidth: voice.isListening ? 1.5 : 1))
+        // Floats above the bar, over the chips, so nothing on the board moves while it's open: the list's bottom
+        // sits on a line of no height along the bar's top edge.
+        .overlay(alignment: .top) {
+            Color.clear.frame(height: 0)
+                .overlay(alignment: .bottom) {
+                    if !suggestions.isEmpty {
+                        MentionList(targets: suggestions, highlighted: $highlighted, pick: complete)
+                            .padding(.bottom, 8)
+                    }
+                }
         }
         .onChange(of: focused) { _, isFocused in board.commandBarFocused = isFocused }
         .onChange(of: board.commandFocusRequest) { _, _ in focused = true }
+        .onChange(of: board.commandText) { _, _ in
+            highlighted = 0
+            if dismissedAt != board.commandText { dismissedAt = nil }
+        }
     }
 
     private var placeholder: String {
@@ -371,24 +375,105 @@ struct CommandBar: View {
         return "Hold space to speak · @ to direct · or describe what to build"
     }
 
-    /// The partial name after a trailing @, while the text is still only mentions.
-    private var mentionPrefix: String? {
-        let text = board.commandText
-        guard text.range(of: #"^(@\S+\s+)*@\S*$"#, options: .regularExpression) != nil,
-              let at = text.lastIndex(of: "@") else { return nil }
-        return String(text[text.index(after: at)...])
-    }
-
-    private var suggestions: [String] {
-        guard let prefix = mentionPrefix else { return [] }
+    /// Everyone, the teams and the consoles that the name typed after a trailing @ finds.
+    private var suggestions: [MentionTarget] {
+        guard dismissedAt != board.commandText, let prefix = Mentions.prefix(in: board.commandText) else { return [] }
         _ = board.revision
         return board.mentionSuggestions(prefix: prefix)
     }
 
-    private func complete(_ name: String) {
-        let text = board.commandText
-        guard let at = text.lastIndex(of: "@") else { return }
-        board.commandText = String(text[..<at]) + "@" + name + " "
+    /// While the @ list is open: ↑↓ move through it, Tab or Return picks, Esc closes it.
+    private func handleListKey(_ key: KeyEquivalent) -> KeyPress.Result {
+        let targets = suggestions
+        guard !targets.isEmpty else { return .ignored }
+        let row = min(highlighted, targets.count - 1)
+        switch key {
+        case .downArrow: highlighted = min(row + 1, targets.count - 1)
+        case .upArrow: highlighted = max(row - 1, 0)
+        case .escape: dismissedAt = board.commandText
+        default: complete(targets[row])
+        }
+        return .handled
+    }
+
+    private func complete(_ target: MentionTarget) {
+        board.commandText = Mentions.complete(board.commandText, with: target.name)
+    }
+}
+
+/// The list the command bar opens above itself after an @: every target, with what each one is.
+struct MentionList: View {
+    let targets: [MentionTarget]
+    @Binding var highlighted: Int
+    let pick: (MentionTarget) -> Void
+
+    private let rowHeight: CGFloat = 30
+    private let visibleRows = 8
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(Array(targets.enumerated()), id: \.element.name) { index, target in
+                            row(target, isHighlighted: index == min(highlighted, targets.count - 1))
+                                .id(index)
+                                .onHover { if $0 { highlighted = index } }
+                        }
+                    }
+                    .padding(.horizontal, 6)
+                }
+                .scrollIndicators(targets.count > visibleRows ? .automatic : .never)
+                .frame(height: rowHeight * CGFloat(min(targets.count, visibleRows)))
+                .onChange(of: highlighted) { _, row in proxy.scrollTo(row) }
+            }
+            .padding(.top, 6)
+            Text("↑↓ to choose · Tab or Return to pick · Esc to close")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+        }
+        .frame(width: 700, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(0.1)))
+        .shadow(color: .black.opacity(0.3), radius: 12, y: 4)
+    }
+
+    private func row(_ target: MentionTarget, isHighlighted: Bool) -> some View {
+        Button { pick(target) } label: {
+            HStack(spacing: 12) {
+                Image(systemName: icon(target.kind))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 16)
+                Text("@" + target.name)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color(nsColor: Theme.accent))
+                    .lineLimit(1)
+                    .frame(width: 180, alignment: .leading)
+                Text(target.detail)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: rowHeight)
+            .background(RoundedRectangle(cornerRadius: 7).fill(isHighlighted ? Color.white.opacity(0.1) : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("@" + target.name)
+        .accessibilityHint(target.detail)
+    }
+
+    private func icon(_ kind: MentionTarget.Kind) -> String {
+        switch kind {
+        case .everyone: "person.3"
+        case .team: "square.stack.3d.up"
+        case .console: "terminal"
+        }
     }
 }
 
